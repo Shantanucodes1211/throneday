@@ -64,6 +64,7 @@ it('asks Claude for categories from a fixed list and refuses an unusable answer'
 it('connects to Stripe test mode with nothing but a key, once', async () => {
   const auto = (key?: string) => loadConfig({ PAYMENTS_MODE: 'auto', PUBLIC_ORIGIN: 'https://site.test.dev', DATABASE_URL: DB_URL, ...(key ? { STRIPE_SECRET_KEY: key } : {}) });
   assert.equal(auto().paymentsMode, 'sandbox');
+  assert.equal(loadConfig({ PAYMENTS_MODE: ' Auto ' }).paymentsMode, 'sandbox');
   assert.equal(auto(' sk_test_abc ').paymentsMode, 'stripe_test');
   assert.throws(() => auto('sk_live_abc'), /required|sign|draft/i, 'a live key does not switch on real money');
   assert.throws(() => auto('pk_test_abc'), /required|match/i, 'the publishable key is refused');

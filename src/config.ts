@@ -13,7 +13,8 @@ export function loadConfig(env: Record<string, string | undefined>) {
   const production = env.NODE_ENV === 'production';
   // "auto": simulated until a Stripe key is there, then whatever that key is. A live key still meets every lock below.
   const auto = !env.STRIPE_SECRET_KEY ? 'sandbox' : /^(sk|rk)_test_/.test(env.STRIPE_SECRET_KEY.trim()) ? 'stripe_test' : 'stripe_live';
-  const mode = (env.PAYMENTS_MODE === 'auto' ? auto : env.PAYMENTS_MODE ?? 'sandbox') as PaymentsMode;
+  const wanted = env.PAYMENTS_MODE?.trim().toLowerCase() || 'sandbox';
+  const mode = (wanted === 'auto' ? auto : wanted) as PaymentsMode;
   if (!['sandbox', 'stripe_test', 'stripe_live'].includes(mode)) throw new Error(`Unknown PAYMENTS_MODE "${mode}"`);
   const need = (k: string) => {
     const v = env[k];
