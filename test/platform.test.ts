@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { DAY, UA, world, type World } from './helpers.ts';
 import { loadConfig, TERMS_VERSION } from '../src/config.ts';
-import { htmlToText, fetchPageText, isPublicAddress, parseWebsite } from '../src/sitefetch.ts';
+import { htmlToText, fetchSite, isPublicAddress, readSite, parseWebsite } from '../src/sitefetch.ts';
 import { topCategories } from '../src/taxonomy.ts';
 import { classifyPending } from '../src/matching.ts';
 
@@ -78,7 +78,8 @@ describe('search', () => {
   });
   it('uses AI categories when available, and keywords when AI fails; approval stays with a person', async () => {
     const a = await w.business('Alpha', { approve: false, description: 'Bakery with fresh bread and coffee' });
-    await classifyPending(w.db, async () => ['travel'], async () => 'some page');
+    await w.pay(a, 20);
+    await classifyPending(w.db, async () => ['travel'], async () => ({ text: 'some page', name: 'Other', description: 'Something else entirely' }));
     let p = (await w.call('GET', '/api/admin/overview', w.boss.cookie)).json.pending[0];
     assert.deepEqual([p.suggested_categories, p.classified_by], [['travel'], 'AI, website']);
     await w.db.query('update businesses set classified_at = null');
@@ -202,11 +203,18 @@ describe('website review fetch', () => {
     for (const ip of ['8.8.8.8', '93.184.216.34', '2606:4700::1111']) assert.equal(isPublicAddress(ip), true, ip);
   });
   it('refuses a name that resolves privately, even partly', async () => {
-    await assert.rejects(fetchPageText('https://rebind.com', (async () => [{ address: '8.8.8.8', family: 4 }, { address: '127.0.0.1', family: 4 }]) as any), /non-public/);
+    await assert.rejects(fetchSite('https://rebind.com', (async () => [{ address: '8.8.8.8', family: 4 }, { address: '127.0.0.1', family: 4 }]) as any), /non-public/);
   });
   it('accepts normal addresses and refuses tricks', () => {
     assert.equal(parseWebsite('example.com'), 'https://example.com/');
     for (const bad of ['javascript:alert(1)', 'https://user:pw@site.com', 'http://127.0.0.1', 'http://2130706433', 'http://[::1]/', 'https://site.com:8080', 'http://localhost', 'http://x.internal']) assert.throws(() => parseWebsite(bad), Error, bad);
+  });
+  it('takes the name and description from the page, as plain text of a safe length', () => {
+    assert.deepEqual(readSite('<title>Home | Kiln &amp; Co</title><meta name="description" content="Fresh coffee, roasted &quot;daily&quot;.">'), { text: 'Fresh coffee, roasted daily . Home | Kiln Co', name: 'Home | Kiln & Co', description: 'Fresh coffee, roasted "daily".' });
+    assert.equal(readSite('<meta property="og:site_name" content="Kiln"><title>Long title</title>').name, 'Kiln');
+    const odd = readSite(`<title>${'word '.repeat(60)}</title><meta name=description content="&lt;b&gt;short">`);
+    assert.ok(odd.name!.length <= 80);
+    assert.deepEqual(readSite('<p>nothing useful</p>').name, null);
   });
   it('reads visible text, not scripts', () => assert.equal(htmlToText('<meta name="description" content="Fresh bread"><script>casino</script><p>Bakery</p>'), 'Fresh bread Bakery'));
 });

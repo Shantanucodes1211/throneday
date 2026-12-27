@@ -10,9 +10,8 @@ Payments run in a sandbox by default: no card, no real money. Live payments are 
 
 This creates the site and its database from `render.yaml`, on the free plan and with simulated payments. Afterwards:
 
-1. Open the site and create your account.
-2. In Render, open the `throneday` service, then Environment, and copy `ADMIN_SETUP_CODE`.
-3. Go to `/admin` on your site and enter it. It works once.
+1. In Render, open the `throneday` service, then Environment, and copy `ADMIN_SETUP_CODE`.
+2. Go to `/admin` on your site, create the administrator login, and enter the code. It works once.
 
 The free database is deleted some time after 30 days unless you upgrade it, and free services cannot send email through SMTP.
 
@@ -28,7 +27,7 @@ createuser throneday --pwprompt --createdb && createdb -O throneday throneday_de
 npm start
 ```
 
-Open http://localhost:3000. Outside production the database schema is applied at startup. To review ads, register on the site, then run this and open `/admin`:
+Open http://localhost:3000. Outside production the database schema is applied at startup. To review ads, create a login at `/admin`, then run this:
 
 ```bash
 npm run make-admin -- you@example.com
@@ -72,6 +71,9 @@ Tests need PostgreSQL and a role that may create databases (`TEST_DATABASE_SERVE
 
 Details worth knowing:
 
+- Companies have no accounts. They enter a link and pay. A cookie remembers them, and a private link opens their page elsewhere.
+- The same link is the same business, whoever pays. A second bid tops it up and costs only the difference.
+- An ad's name and description are read from its website. The administrator can correct them, and what the administrator approves is what is published.
 - The smallest bid is EUR 10. Raising a bid charges only the difference.
 - Being outbid means a lower rank, not a refund.
 - An amount above the leader but less than EUR 10 above is refused, because it could not take first place. If a race still produces one, the leader keeps first place until someone reaches EUR 10 more.

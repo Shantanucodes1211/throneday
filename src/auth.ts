@@ -23,17 +23,18 @@ export async function claimAdmin(db: Db, advertiserId: string, code: string, exp
   const ok = expected !== null && timingSafeEqual(sha(code), sha(expected));
   const done = ok && (await tx(db, async (c) => {
     await c.query('select pg_advisory_xact_lock(727002)');
-    return (await c.query('update advertisers set is_admin = true where id = $1 and not exists (select 1 from advertisers where is_admin)', [advertiserId])).rowCount;
+    return (await c.query('update advertisers set is_admin = true where id = $1 and password_hash is not null and not exists (select 1 from advertisers where is_admin)', [advertiserId])).rowCount;
   }));
   if (!done) throw new UserError(403, 'setup_refused', 'That code is not right, or this site already has an administrator.');
 }
 
 export const SESSION_DAYS = 14;
-export type User = { id: string; email: string; is_admin: boolean; email_verified_at: Date | null; notify_bidding: boolean; notify_service: boolean };
+export const GUEST_DAYS = 365; // a company has no password to come back with
+export type User = { id: string; email: string | null; is_admin: boolean; email_verified_at: Date | null; notify_bidding: boolean; notify_service: boolean };
 
-async function startSession(db: Db, advertiserId: string) {
+async function startSession(db: Db, advertiserId: string, forDays = SESSION_DAYS) {
   const token = randomBytes(32).toString('base64url');
-  await db.query(`insert into sessions (token_hash, advertiser_id, expires_at) values ($1, $2, now() + $3 * interval '1 day')`, [sha(token), advertiserId, SESSION_DAYS]);
+  await db.query(`insert into sessions (token_hash, advertiser_id, expires_at) values ($1, $2, now() + $3 * interval '1 day')`, [sha(token), advertiserId, forDays]);
   return token;
 }
 
@@ -43,6 +44,25 @@ export async function register(db: Db, email: string, password: string) {
   if (!r.rowCount) throw new UserError(409, 'email_taken', 'An account with this email already exists. Log in instead.');
   const id = r.rows[0].id as string;
   return { id, token: await startSession(db, id) };
+}
+
+/** A company without an account: just an id and a session, made when it first bids. */
+export async function createGuest(db: Db) {
+  const id = (await db.query('insert into advertisers default values returning id')).rows[0].id as string;
+  return { id, token: await startSession(db, id, GUEST_DAYS) };
+}
+
+/** Makes a private link key. The five newest work, so a lost link can be replaced. */
+export async function createAccessKey(db: Db, advertiserId: string) {
+  const key = randomBytes(32).toString('base64url');
+  await db.query('insert into access_keys (token_hash, advertiser_id) values ($1, $2)', [sha(key), advertiserId]);
+  await db.query('delete from access_keys where advertiser_id = $1 and token_hash not in (select token_hash from access_keys where advertiser_id = $1 order by created_at desc limit 5)', [advertiserId]);
+  return key;
+}
+export async function useAccessKey(db: Db, key: string) {
+  const r = (await db.query('select a.id from access_keys k join advertisers a on a.id = k.advertiser_id where k.token_hash = $1 and a.password_hash is null', [sha(key)])).rows[0];
+  if (!r) throw new UserError(404, 'bad_link', 'This private link does not work. It may have been replaced by a newer one.');
+  return startSession(db, r.id, GUEST_DAYS);
 }
 
 export async function login(db: Db, email: string, password: string) {

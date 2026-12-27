@@ -4,12 +4,12 @@ import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import { fileURLToPath } from 'node:url';
 import type { Config } from './config.ts';
-import { TERMS_VERSION } from './config.ts';
-import { clock, connect, tx } from './db.ts';
+import { MAX_PAYMENT_CENTS, TERMS_VERSION } from './config.ts';
+import { clock, connect } from './db.ts';
 import { UserError, notFound } from './errors.ts';
 import * as auth from './auth.ts';
 import { sandboxProvider, stripeProvider, type PaymentProvider, type SandboxProvider } from './provider.ts';
-import { cancelHeldCampaign, createBid, handleWebhook, reviewAd } from './payments.ts';
+import { bidByLink, cancelHeldCampaign, createBid, handleWebhook, reviewAd } from './payments.ts';
 import { amountToFirst, days, minimumWinningBid, openRanking, shownRanking, wouldLead } from './auction.ts';
 import { archive, liveSnapshot, publicConfig, publicStats, recentActivity } from './public.ts';
 import { recordClick, recordPageview, type Placement } from './traffic.ts';
@@ -18,7 +18,7 @@ import { CATEGORY_IDS, TAXONOMY } from './taxonomy.ts';
 import { createMailer, type Mailer } from './mail.ts';
 import { createLive } from './live.ts';
 import { createWorker } from './worker.ts';
-import { parseWebsite } from './sitefetch.ts';
+import { parseWebsite, type Site } from './sitefetch.ts';
 
 declare module 'fastify' { interface FastifyRequest { user: auth.User | null } }
 
@@ -28,14 +28,14 @@ const body = (properties: Record<string, unknown>, required = Object.keys(proper
   ({ body: { type: 'object', additionalProperties: false, required, properties } });
 const idParam = { type: 'object', required: ['id'], properties: { id: uuid } };
 
-export async function buildApp(cfg: Config, override: { ai?: Classifier | null; mailer?: Mailer; provider?: PaymentProvider; fetchText?: (url: string) => Promise<string>; logger?: boolean } = {}) {
+export async function buildApp(cfg: Config, override: { ai?: Classifier | null; mailer?: Mailer; provider?: PaymentProvider; fetchPage?: (url: string) => Promise<Site>; logger?: boolean } = {}) {
   const db = connect(cfg.databaseUrl);
   const sandbox: SandboxProvider | null = cfg.paymentsMode === 'sandbox' && !override.provider ? sandboxProvider(cfg) : null;
   const provider: PaymentProvider = override.provider ?? sandbox ?? stripeProvider(cfg);
   const mailer = override.mailer ?? createMailer(cfg.smtpUrl, cfg.mailFrom);
   const ai = override.ai !== undefined ? override.ai : createClassifier(cfg);
   const live = createLive(db, cfg.databaseUrl, cfg.paymentsMode, cfg.siteTimezone);
-  const worker = createWorker({ db, cfg, provider, mailer, ai, fetchText: override.fetchText });
+  const worker = createWorker({ db, cfg, provider, mailer, ai, fetchPage: override.fetchPage });
 
   const app = Fastify({
     logger: override.logger ? { redact: ['req.headers.cookie', 'req.headers.authorization'] } : false,
@@ -85,9 +85,12 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   });
 
   const requireUser = async (req: FastifyRequest) => { if (!req.user) throw new UserError(401, 'login_required', 'Log in to continue.'); };
-  const requireAdmin = async (req: FastifyRequest) => { if (!req.user?.is_admin) throw notFound('Page'); };
-  const setSession = (reply: FastifyReply, token: string) =>
-    reply.setCookie(cookieName, token, { path: '/', httpOnly: true, sameSite: 'lax', secure, maxAge: auth.SESSION_DAYS * 86_400 });
+  const requireAdmin = async (req: FastifyRequest) => {
+    if (!req.user?.email) throw new UserError(401, 'login_required', 'Log in to continue.'); // nobody, or a company without a password
+    if (!req.user.is_admin) throw notFound('Page');
+  };
+  const setSession = (reply: FastifyReply, token: string, forDays = auth.SESSION_DAYS) =>
+    reply.setCookie(cookieName, token, { path: '/', httpOnly: true, sameSite: 'lax', secure, maxAge: forDays * 86_400 });
 
   // --- Public ---
   app.get('/healthz', async () => ({ ok: true }));
@@ -123,7 +126,7 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
     return reply.header('cache-control', 'no-store').redirect(url ?? '/?ended=1', 302);
   });
 
-  // --- Accounts ---
+  // --- Accounts, for administrators ---
   const credentials = body({ email: { type: 'string', maxLength: 254, pattern: '^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$' }, password: str(10, 200) });
   const sendVerification = async (id: string, email: string) => {
     const link = `${cfg.publicOrigin}/api/verify-email?token=${await auth.createEmailToken(db, id)}`;
@@ -150,7 +153,8 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   app.get('/api/verify-email', { ...limit(20), schema: { querystring: { type: 'object', required: ['token'], properties: { token: str(20, 100) } } } }, async (req, reply) =>
     reply.redirect(`/advertise?email=${(await auth.verifyEmail(db, (req.query as { token: string }).token)) ? 'verified' : 'expired'}`, 302));
   app.post('/api/verify-email/resend', { ...limit(3, '10 minutes'), preHandler: requireUser, schema: body({}) }, async (req) => {
-    if (!req.user!.email_verified_at) await sendVerification(req.user!.id, req.user!.email);
+    const { id, email, email_verified_at } = req.user!;
+    if (email && !email_verified_at) await sendVerification(id, email);
     return { ok: true };
   });
 
@@ -160,12 +164,16 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
     const now = await clock(db);
     const { today, tomorrow } = await days(db, now, cfg.siteTimezone);
     const [shown, open] = await Promise.all([shownRanking(db, now), openRanking(db, now)]);
-    const businesses = (await db.query('select id, name, url, description, ad_status, categories, review_note from businesses where advertiser_id = $1 order by created_at', [u.id])).rows;
+    // Businesses this company added, or paid for by entering the same link.
+    const businesses = (await db.query(
+      `select id, name, url, description, ad_status, categories, review_note, advertiser_id = $1 as own from businesses b
+        where advertiser_id = $1 or exists (select 1 from payments p join campaigns c on c.id = p.campaign_id where c.business_id = b.id and p.advertiser_id = $1 and p.confirmed_at is not null)
+        order by created_at`, [u.id])).rows;
     const bids = (await db.query(
       `select c.id, c.business_id, c.day, c.status, c.starts_at, c.ends_at, c.initial_bid_cents, c.additional_cents, c.eligible_cents,
               (select sum(p.amount_cents)::bigint from payments p where p.campaign_id = c.id and p.status = 'held') as held_cents,
               (select count(*) from clicks k where k.campaign_id = c.id and k.valid) as valid_clicks
-         from campaigns c join businesses b on b.id = c.business_id where b.advertiser_id = $1 and c.status not in ('pending_payment','cancelled') order by c.day desc, c.created_at desc limit 60`, [u.id])).rows;
+         from campaigns c where c.business_id = any($1) and c.status not in ('pending_payment','cancelled') order by c.day desc, c.created_at desc limit 60`, [businesses.map((b) => b.id)])).rows;
     const payments = (await db.query(
       `select p.id, p.campaign_id, c.day, p.kind, p.amount_cents, p.status, p.refunded_cents, p.disputed_cents, p.confirmed_at
          from payments p join campaigns c on c.id = p.campaign_id where p.advertiser_id = $1 and p.status not in ('created','abandoned') order by p.created_at desc limit 50`, [u.id])).rows;
@@ -186,19 +194,48 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
       payments, notifications,
     };
   });
-  const businessBody = body({ name: str(2, 80), url: str(4, 500), description: str(10, 200) });
-  app.post('/api/businesses', { ...limit(10), preHandler: requireUser, schema: businessBody }, async (req) => {
-    const b = req.body as { name: string; url: string; description: string };
-    let url: string;
-    try { url = parseWebsite(b.url); } catch (e) { throw new UserError(400, 'invalid_website', (e as Error).message); }
-    return tx(db, async (c) => {
-      await c.query('select 1 from advertisers where id = $1 for update', [req.user!.id]);
-      const { rows: [{ n }] } = await c.query('select count(*) as n from businesses where advertiser_id = $1', [req.user!.id]);
-      if (n >= 20) throw new UserError(409, 'too_many_businesses', 'An account can hold at most 20 businesses.');
-      const name = b.name.trim(), description = b.description.trim();
-      if (name.length < 2 || description.length < 10) throw new UserError(400, 'invalid_input', 'Fill in the business name and a description of at least 10 characters.');
-      return (await c.query('insert into businesses (advertiser_id, name, url, description) values ($1,$2,$3,$4) returning id', [req.user!.id, name, url, description])).rows[0];
-    });
+  const website = (input: string) => {
+    try { return parseWebsite(input); } catch (e) { throw new UserError(400, 'invalid_website', (e as Error).message); }
+  };
+  /** The front door: a link, an amount, straight to payment. A new company gets a session here, not a sign-up form. */
+  app.post('/api/start', {
+    ...limit(10),
+    schema: body({
+      url: str(4, 500), day: { type: 'string', format: 'date' }, totalCents: { type: 'integer', minimum: 100, multipleOf: 100, maximum: MAX_PAYMENT_CENTS },
+      missed: { enum: ['keep', 'refund'] }, acceptTerms: { const: true }, termsVersion: str(1, 40), idempotencyKey: str(8, 100),
+    }),
+  }, async (req, reply) => {
+    const r = req.body as any;
+    const url = website(r.url);
+    let id = req.user?.id;
+    if (!id) {
+      const guest = await auth.createGuest(db);
+      setSession(reply, guest.token, auth.GUEST_DAYS);
+      id = guest.id;
+    }
+    return bidByLink(db, provider, cfg.siteTimezone, id, { ...r, url });
+  });
+  app.post('/api/private-link', { ...limit(10), preHandler: requireUser, schema: body({}) }, async (req) => {
+    if (req.user!.email) throw new UserError(409, 'has_password', 'This account logs in with a password.');
+    // After the #, so the key never reaches server logs or other websites.
+    return { link: `${cfg.publicOrigin}/advertise#key=${await auth.createAccessKey(db, req.user!.id)}` };
+  });
+  app.post('/api/private-link/open', { ...limit(10), schema: body({ key: str(20, 100) }) }, async (req, reply) => {
+    setSession(reply, await auth.useAccessKey(db, (req.body as { key: string }).key), auth.GUEST_DAYS);
+    return { ok: true };
+  });
+  const details = { name: str(2, 80), description: str(10, 200) };
+  const cleanDetails = (d: { name: string; description: string }) => {
+    const name = d.name.trim(), description = d.description.trim();
+    if (name.length < 2 || description.length < 10) throw new UserError(400, 'invalid_input', 'Fill in the name, and a description of at least 10 characters.');
+    return { name, description };
+  };
+  app.post('/api/businesses/:id', { ...limit(20), preHandler: requireUser, schema: { params: idParam, ...body(details) } }, async (req) => {
+    const d = cleanDetails(req.body as any);
+    const r = await db.query(`update businesses set name = $3, description = $4, auto_details = false where id = $1 and advertiser_id = $2 and ad_status = 'pending'`,
+      [(req.params as { id: string }).id, req.user!.id, d.name, d.description]);
+    if (!r.rowCount) throw new UserError(409, 'not_editable', 'This ad has already been checked, so its text can no longer change.');
+    return { ok: true };
   });
   app.post('/api/bids', {
     ...limit(20), preHandler: requireUser,
@@ -226,7 +263,7 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
     pending: (await db.query(
       `select * from (select b.id, b.name, b.url, b.description, b.suggested_categories, b.classified_by, b.created_at, a.email,
               (select p.amount_cents from payments p join campaigns c on c.id = p.campaign_id where c.business_id = b.id and p.status = 'held' limit 1) as held_cents
-         from businesses b join advertisers a on a.id = b.advertiser_id where b.ad_status = 'pending') q order by held_cents is null, created_at limit 100`)).rows,
+         from businesses b join advertisers a on a.id = b.advertiser_id where b.ad_status = 'pending') q where held_cents is not null order by created_at limit 100`)).rows,
     approved: (await db.query(`select id, name, url, categories from businesses where ad_status = 'approved' order by reviewed_at desc limit 100`)).rows,
     refunds: (await db.query(
       `select p.id, b.name, p.amount_cents, p.status, p.refund_reason, p.refund_attempts, p.refund_error, p.confirmed_at
@@ -235,11 +272,12 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   }));
   app.post('/api/admin/businesses/:id/review', {
     preHandler: requireAdmin,
-    schema: { params: idParam, ...body({ decision: { enum: ['approve', 'reject', 'suspend'] }, categories: { type: 'array', maxItems: 3, uniqueItems: true, items: { enum: CATEGORY_IDS } }, note: { type: 'string', maxLength: 500 } }) },
+    schema: { params: idParam, ...body({ decision: { enum: ['approve', 'reject', 'suspend'] }, categories: { type: 'array', maxItems: 3, uniqueItems: true, items: { enum: CATEGORY_IDS } }, note: { type: 'string', maxLength: 500 }, ...details }, ['decision', 'categories', 'note']) },
   }, async (req) => {
-    const r = req.body as { decision: 'approve' | 'reject' | 'suspend'; categories: string[]; note: string };
+    const r = req.body as { decision: 'approve' | 'reject' | 'suspend'; categories: string[]; note: string; name?: string; description?: string };
     req.log.info({ admin: req.user!.id, business: (req.params as { id: string }).id, decision: r.decision }, 'advertisement reviewed');
-    return { status: await reviewAd(db, (req.params as { id: string }).id, r.decision, r.categories, r.note.trim()) };
+    return { status: await reviewAd(db, (req.params as { id: string }).id, r.decision, r.categories, r.note.trim(),
+      r.name && r.description ? cleanDetails({ name: r.name, description: r.description }) : undefined) };
   });
 
   // --- Payment provider events ---

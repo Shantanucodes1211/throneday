@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { Db, Queryable } from './db.ts';
 import type { Config } from './config.ts';
 import { CATEGORY_IDS, TAXONOMY, tokens, topCategories } from './taxonomy.ts';
-import { fetchPageText } from './sitefetch.ts';
+import { fetchSite, type Site } from './sitefetch.ts';
 
 export type Classifier = (kind: 'website' | 'search', text: string) => Promise<string[]>;
 
@@ -40,16 +40,21 @@ export function claudeClassifier(model: string): Classifier {
 export const createClassifier = (cfg: Config) => (cfg.aiMatching ? claudeClassifier(cfg.aiModel) : null);
 
 /** Suggests categories for new advertisements. A person confirms them at review; nothing is published from here. */
-export async function classifyPending(db: Db, ai: Classifier | null, fetchText = (url: string) => fetchPageText(url)) {
+export async function classifyPending(db: Db, ai: Classifier | null, fetchPage: (url: string) => Promise<Site> = (url) => fetchSite(url)) {
   const { rows } = await db.query(
     `update businesses set classified_at = clock_timestamp(), classified_by = 'in progress'
       where id in (select id from businesses where classified_at is null or (classified_by = 'in progress' and classified_at < clock_timestamp() - interval '5 minutes')
                     order by created_at limit 5 for update skip locked)
-      returning id, name, url, description`);
+      returning id, name, url, description, auto_details`);
   for (const b of rows) {
-    let site = '';
-    try { site = await fetchText(b.url); } catch (e) { console.warn('website not readable, classifying from the ad text', { business: b.id, error: (e as Error).message }); }
-    const text = `${b.name}\n${b.description}\n${site}`;
+    let page: Site | null = null;
+    try { page = await fetchPage(b.url); } catch (e) { console.warn('website not readable, classifying from the ad text', { business: b.id, error: (e as Error).message }); }
+    if (page && b.auto_details) {
+      // Only while nobody has edited or approved the ad: approved text never changes by itself.
+      await db.query(`update businesses set name = coalesce($2, name), description = coalesce($3, description) where id = $1 and auto_details and ad_status = 'pending'`, [b.id, page.name, page.description]);
+    }
+    const site = page?.text;
+    const text = `${b.name}\n${b.description}\n${site ?? ''}`;
     let categories: string[] | null = null;
     let by = site ? 'keywords, website' : 'keywords, ad text only';
     if (ai) {

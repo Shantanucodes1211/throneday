@@ -37,7 +37,7 @@ export function parseWebsite(input: string): string {
  * Fetches a page an outsider chose. Resolves once, checks every address, and connects to the checked
  * address, so DNS cannot answer differently the second time. Redirects are checked the same way.
  */
-export async function fetchPageText(url: string, resolve = lookup, hops = 3): Promise<string> {
+export async function fetchSite(url: string, resolve = lookup, hops = 3): Promise<Site> {
   const u = new URL(parseWebsite(url));
   const addrs = await resolve(u.hostname, { all: true });
   if (!addrs.length || !addrs.every((a) => isPublicAddress(a.address))) throw new Error('website resolves to a non-public address');
@@ -54,7 +54,7 @@ export async function fetchPageText(url: string, resolve = lookup, hops = 3): Pr
   if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
     res.destroy();
     if (hops <= 0) throw new Error('too many redirects');
-    return fetchPageText(new URL(res.headers.location, u).href, resolve, hops - 1);
+    return fetchSite(new URL(res.headers.location, u).href, resolve, hops - 1);
   }
   if (res.statusCode !== 200 || !/text\/html|application\/xhtml/.test(res.headers['content-type'] ?? '')) {
     res.destroy();
@@ -66,7 +66,27 @@ export async function fetchPageText(url: string, resolve = lookup, hops = 3): Pr
     chunks.push(chunk);
     if ((size += chunk.length) > 512_000) break;
   }
-  return htmlToText(Buffer.concat(chunks).toString('utf8'));
+  return readSite(Buffer.concat(chunks).toString('utf8'));
+}
+
+export type Site = { text: string; name: string | null; description: string | null };
+
+const plain = (s: string | undefined, max: number) => {
+  const t = (s ?? '').replace(/<[^>]*>/g, ' ').replace(/&(?:amp|#38);/g, '&').replace(/&(?:quot|#34);/g, '"').replace(/&(?:apos|#0?39|#x27|rsquo);/gi, "'").replace(/&nbsp;/g, ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max - 1).replace(/\s+\S*$/, '')}…` : t;
+};
+/** What a page says about itself: its name, its description, and its text. An administrator checks all of it. */
+export function readSite(html: string): Site {
+  const meta = new Map<string, string>();
+  for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const key = /(?:name|property)\s*=\s*["']?([\w:]+)/i.exec(tag)?.[1]?.toLowerCase();
+    const value = /content\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    if (key && value && !meta.has(key)) meta.set(key, value[1] ?? value[2] ?? '');
+  }
+  const name = plain(meta.get('og:site_name') || meta.get('og:title') || /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1], 80);
+  const description = plain(meta.get('description') || meta.get('og:description'), 200);
+  return { text: htmlToText(html), name: name.length >= 2 ? name : null, description: description.length >= 10 ? description : null };
 }
 
 export function htmlToText(html: string): string {

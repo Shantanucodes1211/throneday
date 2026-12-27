@@ -1,7 +1,11 @@
 import { $, ago, api, config, city, countdown, dayName, eur, h, num, onLive, showToday, when } from './common.js';
+import { claimForm } from './claim.js';
 
 let live;
-const labels = (await config().catch(() => ({ categories: {} }))).categories;
+const cfg = await config();
+const labels = cfg.categories;
+const claim = claimForm(cfg);
+$('claim').append(claim.el);
 $('ended').hidden = !new URLSearchParams(location.search).has('ended');
 
 const go = (id, from) => ({ href: `/go/${id}?from=${from}`, rel: 'sponsored noopener', target: '_blank' });
@@ -10,7 +14,7 @@ const hue = (name) => [...name].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 3
 
 function row(c, open) {
   const li = h('li', { class: `lot r${c.position}` },
-    open && c.position === 1 && h('a', { class: 'take', href: `/advertise?euros=${live.tomorrow.minimumWinningCents / 100}` }, `Claim this rank for ${eur(live.tomorrow.minimumWinningCents)}`),
+    open && c.position === 1 && h('a', { class: 'take', href: '#claim' }, `Claim this rank for ${eur(live.tomorrow.minimumWinningCents)}`),
     h('span', { class: 'pos', 'aria-label': `Position ${c.position}` }, `#${c.position}`),
     h('span', { class: 'tile', 'aria-hidden': 'true' }, [...c.name][0].toUpperCase()),
     h('div', { class: 'info' }, h('div', { class: 'name' }, open ? c.name : h('a', go(c.id, 'leaderboard'), c.name)), h('p', { class: 'about', title: c.description }, c.description),
@@ -26,7 +30,7 @@ function board() {
   const fill = (id, list, open, none) => {
     const rows = list.filter(fits);
     $(id).replaceChildren(...(rows.length ? rows.map((c) => row(c, open))
-      : [h('li', { class: 'empty' }, ...(list.length ? [h('h3', {}, `Nobody in ${labels[category]} here`), open && h('p', {}, h('a', { href: '/advertise' }, 'Be the first one in'))].filter(Boolean) : none))]));
+      : [h('li', { class: 'empty' }, ...(list.length ? [h('h3', {}, `Nobody in ${labels[category]} here`), open && h('p', {}, h('a', { href: '#claim' }, 'Be the first one in'))].filter(Boolean) : none))]));
   };
   fill('today-board', live.today.campaigns, false, [h('h3', {}, 'Nobody booked today'), h('p', {}, 'The next ranking goes up at midnight.')]);
   fill('tomorrow-board', live.tomorrow.campaigns, true, [h('h3', {}, 'No bids for tomorrow yet'), h('p', {}, `${eur(live.tomorrow.minimumWinningCents)} puts you in first place.`)]);
@@ -39,18 +43,6 @@ const pills = () => {
 };
 pills();
 
-/* The claim price starts at the winning bid and never drops below it. */
-let extra = 0;
-function price() {
-  if (!live) return;
-  const cents = live.tomorrow.minimumWinningCents + extra;
-  $('price').textContent = eur(cents);
-  $('less').disabled = extra === 0;
-  $('claim').euros.value = String(cents / 100);
-}
-$('less').addEventListener('click', () => { extra = Math.max(0, extra - 1000); price(); });
-$('extra').addEventListener('click', () => { extra += 1000; price(); });
-
 let shown = '';
 let refreshing;
 onLive((s) => {
@@ -59,7 +51,7 @@ onLive((s) => {
   if (key === shown) return;
   shown = key;
   live = s;
-  price();
+  claim.update(s);
   $('today-note').textContent = `${dayName(s.today.day)}, final`;
   $('next').replaceChildren(`${dayName(s.tomorrow.day)}. First place costs `, h('strong', {}, eur(s.tomorrow.minimumWinningCents)));
   $('closing').replaceChildren('Bidding closes in ', countdown(s.tomorrow.closesAt), h('small', {}, `${when(s.tomorrow.closesAt)}, midnight in ${city(s.timezone)}`));

@@ -18,7 +18,9 @@ New ads must be approved in `/admin` before midnight, or their bids are refunded
 
 ## Missing features
 
-- Password reset. A locked-out advertiser needs help by hand.
+- Companies have no email on file, so rank changes only show on their page. Stripe can email payment receipts if you switch that on. A company that loses both its browser and its private link needs help by hand.
+- Password reset for administrators.
+- Cleaning up: links entered without paying leave small unused records behind.
 - Two-step login for administrators, and a stored log of their decisions (they are only in the server log).
 - Reconciliation. If Stripe gives up on a webhook after its retries, that payment has to be found by hand.
 - Alerts. Watch for refunds with status `refund_failed` or many attempts (shown in `/admin`), and for webhook errors.

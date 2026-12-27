@@ -7,13 +7,14 @@ import { announceDays, lockAuction, sendReminders } from './auction.ts';
 import { closeStaleCheckouts, processRefunds, refundUnapproved } from './payments.ts';
 import { deliverEmails } from './notifications.ts';
 import { classifyPending, type Classifier } from './matching.ts';
+import type { Site } from './sitefetch.ts';
 import { forgetVisitors } from './traffic.ts';
 
 /**
  * Background work. Nothing here decides who may advertise: reads compare each day's start and end with the clock, so if this
  * stops, the ranking stays right and only reminders, refunds and email wait. Safe on several instances.
  */
-export function createWorker(d: { db: Db; cfg: Config; provider: PaymentProvider; mailer: Mailer; ai: Classifier | null; fetchText?: (url: string) => Promise<string> }) {
+export function createWorker(d: { db: Db; cfg: Config; provider: PaymentProvider; mailer: Mailer; ai: Classifier | null; fetchPage?: (url: string) => Promise<Site> }) {
   const jobs: [string, () => Promise<unknown>][] = [
     ['auction', () => tx(d.db, async (c) => {
       const now = await lockAuction(c);
@@ -24,7 +25,7 @@ export function createWorker(d: { db: Db; cfg: Config; provider: PaymentProvider
     ['stale checkouts', () => closeStaleCheckouts(d.db, d.provider)],
     ['refunds', () => processRefunds(d.db, d.provider)],
     ['email', () => deliverEmails(d.db, d.mailer, d.cfg.publicOrigin)],
-    ['classification', () => classifyPending(d.db, d.ai, d.fetchText)],
+    ['classification', () => classifyPending(d.db, d.ai, d.fetchPage)],
     ['visitor cleanup', () => forgetVisitors(d.db, d.cfg.siteTimezone)],
   ];
   const timers = new Map<string, NodeJS.Timeout>();

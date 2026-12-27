@@ -14,7 +14,7 @@ export type BidRequest = {
 };
 
 /** Validates a bid against the live auction and opens a checkout. No money has moved when this returns. */
-export async function createBid(db: Db, provider: PaymentProvider, tz: string, advertiserId: string, r: BidRequest) {
+export async function createBid(db: Db, provider: PaymentProvider, tz: string, advertiserId: string, r: BidRequest, byLink = false) {
   if (r.termsVersion !== TERMS_VERSION) throw new UserError(409, 'terms_changed', 'The advertising terms have changed. Reload the page and review them.');
   if (!Number.isSafeInteger(r.amountCents) || r.amountCents <= 0 || r.amountCents % 100 !== 0) throw new UserError(400, 'invalid_amount', 'Enter a whole number of euros.');
   if (r.amountCents > MAX_PAYMENT_CENTS) throw new UserError(400, 'invalid_amount', `A single payment can be at most ${eur(MAX_PAYMENT_CENTS)}.`);
@@ -29,7 +29,8 @@ export async function createBid(db: Db, provider: PaymentProvider, tz: string, a
       return existing;
     }
 
-    const business = (await c.query('select id, name, ad_status from businesses where id = $1 and advertiser_id = $2', [r.businessId, advertiserId])).rows[0];
+    const business = (await c.query(`select id, name, ad_status from businesses b where id = $1
+        and (advertiser_id = $2 or $3 or exists (select 1 from payments p join campaigns c on c.id = p.campaign_id where c.business_id = b.id and p.advertiser_id = $2 and p.confirmed_at is not null))`, [r.businessId, advertiserId, byLink])).rows[0];
     if (!business) throw notFound('Business');
     if (['rejected', 'suspended'].includes(business.ad_status)) throw new UserError(409, 'ad_not_eligible', `This advertisement is ${business.ad_status} and cannot bid.`);
 
@@ -82,6 +83,40 @@ export async function createBid(db: Db, provider: PaymentProvider, tz: string, a
   });
   await db.query('update payments set checkout_session_id = $2, checkout_url = $3 where id = $1', [payment.id, session.sessionId, session.url]);
   return { paymentId: payment.id as string, checkoutUrl: session.url };
+}
+
+export type LinkBid = { url: string; day: string; totalCents: number; missed: 'keep' | 'refund'; termsVersion: string; idempotencyKey: string };
+
+/**
+ * Bids with nothing but a link. The same link is the same business, whoever pays: a second bid tops up the
+ * first and costs only the difference. totalCents is the total the business should reach.
+ */
+export async function bidByLink(db: Db, provider: PaymentProvider, tz: string, advertiserId: string, r: LinkBid) {
+  const { businessId, current, leads } = await tx(db, async (c) => {
+    const { rows: [{ key }] } = await c.query(`select regexp_replace(regexp_replace($1, '^https?://(www\\.)?', ''), '/$', '') as key`, [r.url]);
+    await c.query('select pg_advisory_xact_lock(hashtextextended($1, 1))', [key]);
+    const now = await clock(c);
+    const known = (await c.query(
+      `select b.id, b.ad_status, c.status as bid, coalesce(c.eligible_cents, 0)::bigint as cents, c.id as campaign_id
+         from businesses b left join campaigns c on c.business_id = b.id and c.status in ('entered','awaiting_approval') and c.starts_at > $3
+        where b.url_key = $1 and (b.ad_status <> 'pending' or b.advertiser_id = $2 or c.id is not null)
+        order by b.ad_status in ('rejected','suspended') desc, c.id is null, b.ad_status = 'approved' desc, b.created_at limit 1`, [key, advertiserId, now])).rows[0];
+    if (known && ['rejected', 'suspended'].includes(known.ad_status)) throw new UserError(409, 'ad_not_eligible', 'We can’t show this website, so it can’t bid. Nothing was charged.');
+    let id = known?.id as string | undefined;
+    if (!id) {
+      const host = new URL(r.url).hostname.replace(/^www\./, '');
+      id = (await c.query(`insert into businesses (advertiser_id, name, url, description, auto_details) values ($1, $2, $3, $4, true) returning id`,
+        [advertiserId, host.slice(0, 80), r.url, `Visit ${host}`.padEnd(10, '.').slice(0, 200)])).rows[0].id as string;
+    }
+    const rows = await openRanking(c, now);
+    return { businessId: id, current: known?.bid ? known : null, leads: wouldLead(rows, known?.campaign_id ?? '', r.totalCents) };
+  });
+  const have = current?.bid === 'entered' ? (current.cents as number) : 0;
+  if (r.totalCents <= have) throw new UserError(409, 'not_higher', `This website already has ${eur(have)} for that day. Choose a higher amount and you only pay the difference.`);
+  return createBid(db, provider, tz, advertiserId, {
+    businessId, day: r.day, kind: current ? 'topup' : 'initial', amountCents: r.totalCents - have,
+    target: leads ? 'first' : 'any', fallback: leads ? r.missed : 'keep', termsVersion: r.termsVersion, idempotencyKey: r.idempotencyKey,
+  }, true);
 }
 
 const REFUND_REASONS = {
@@ -227,7 +262,7 @@ export async function handleWebhook(db: Db, providerName: string, e: Stripe.Even
 }
 
 /** Admin decision on an advertisement. Approval is what puts a bid that is already paid into the ranking. */
-export async function reviewAd(db: Db, businessId: string, decision: 'approve' | 'reject' | 'suspend', categories: string[], note: string) {
+export async function reviewAd(db: Db, businessId: string, decision: 'approve' | 'reject' | 'suspend', categories: string[], note: string, shown?: { name: string; description: string }) {
   return tx(db, async (c) => {
     const now = await lockAuction(c);
     const b = (await c.query('select * from businesses where id = $1 for update', [businessId])).rows[0];
@@ -238,6 +273,9 @@ export async function reviewAd(db: Db, businessId: string, decision: 'approve' |
     await c.query(`update businesses set ad_status = $2, categories = case when $2 = 'approved' then $3 else categories end, review_note = $4, reviewed_at = $5 where id = $1`,
       [businessId, status, categories, note || null, now]);
 
+    if (decision === 'approve' && shown) { // publish exactly the text the administrator saw
+      await c.query('update businesses set name = $2, description = $3, auto_details = false where id = $1', [businessId, shown.name, shown.description]);
+    }
     const heldBids = (await c.query(
       `select p.*, c.starts_at from payments p join campaigns c on c.id = p.campaign_id
         where c.business_id = $1 and c.status = 'awaiting_approval' and p.status = 'held' for update of p`, [businessId])).rows;

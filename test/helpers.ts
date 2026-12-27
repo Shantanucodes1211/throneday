@@ -3,6 +3,7 @@ import { basename } from 'node:path';
 import { loadConfig, TERMS_VERSION } from '../src/config.ts';
 import { connect, migrate, setClockOffset } from '../src/db.ts';
 import { buildApp } from '../src/app.ts';
+import type { Site } from '../src/sitefetch.ts';
 import type { Classifier } from '../src/matching.ts';
 
 export const HOUR = 3_600_000;
@@ -19,7 +20,7 @@ export async function createDatabase() {
 export const ORIGIN = 'http://localhost:3000';
 export const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/140 Safari/537.36';
 
-export async function world(opts: { ai?: Classifier | null; env?: Record<string, string>; start?: string } = {}) {
+export async function world(opts: { ai?: Classifier | null; env?: Record<string, string>; start?: string; fetchPage?: () => Promise<Site> } = {}) {
   await createDatabase();
   const admin = connect(DB_URL);
   await admin.query('drop schema public cascade; create schema public');
@@ -31,7 +32,7 @@ export async function world(opts: { ai?: Classifier | null; env?: Record<string,
 
   const mails: { to: string; subject: string; text: string }[] = [];
   const cfg = loadConfig({ DATABASE_URL: DB_URL, PUBLIC_ORIGIN: ORIGIN, RATE_LIMITS: 'off', TRUST_PROXY_HOPS: '1', ...opts.env });
-  const built = await buildApp(cfg, { ai: opts.ai ?? null, fetchText: async () => 'stub page', mailer: { async send(to, subject, text) { mails.push({ to, subject, text }); } } });
+  const built = await buildApp(cfg, { ai: opts.ai ?? null, fetchPage: opts.fetchPage ?? (async () => ({ text: 'stub page', name: 'Read From Site', description: 'Read from the website itself.' })), mailer: { async send(to, subject, text) { mails.push({ to, subject, text }); } } });
   const { app, db, sandbox } = built;
 
   const call = async (method: 'GET' | 'POST', url: string, cookie = '', payload?: object, headers: Record<string, string> = {}) => {
@@ -54,9 +55,9 @@ export async function world(opts: { ai?: Classifier | null; env?: Record<string,
   type Biz = Awaited<ReturnType<typeof business>>;
   async function business(name: string, o: { categories?: string[]; approve?: boolean; description?: string } = {}) {
     const owner = await account();
-    const r = await call('POST', '/api/businesses', owner.cookie, { name, url: `https://${name.toLowerCase().replace(/\W/g, '')}.com`, description: o.description ?? `${name} sells good things.` });
-    if (r.status !== 200) throw new Error(r.body);
-    const b = { ...owner, businessId: r.json.id as string, name };
+    const { rows } = await db.query('insert into businesses (advertiser_id, name, url, description) values ($1, $2, $3, $4) returning id',
+      [owner.id, name, `https://${name.toLowerCase().replace(/\W/g, '')}.com/`, o.description ?? `${name} sells good things.`]);
+    const b = { ...owner, businessId: rows[0].id as string, name };
     if (o.approve !== false) await review(b, 'approve', o.categories);
     return b;
   }
@@ -68,6 +69,11 @@ export async function world(opts: { ai?: Classifier | null; env?: Record<string,
       businessId: b.businessId, day: o.day ?? (await board()).tomorrow.day, kind: o.kind ?? 'initial', amountCents: euros * 100, target: o.target ?? 'any', fallback: o.fallback ?? 'keep',
       acceptTerms: true, termsVersion: TERMS_VERSION, idempotencyKey: o.key ?? randomUUID(),
     });
+  /** What the front page does: a link and an amount, no account. */
+  const start = async (url: string, euros: number, o: { cookie?: string; missed?: string; day?: string } = {}) => {
+    const r = await call('POST', '/api/start', o.cookie ?? '', { url, totalCents: euros * 100, day: o.day ?? (await board()).tomorrow.day, missed: o.missed ?? 'keep', acceptTerms: true, termsVersion: TERMS_VERSION, idempotencyKey: randomUUID() });
+    return { ...r, cookie: r.headers['set-cookie'] ? String(r.headers['set-cookie']).split(';')[0]! : o.cookie ?? '' };
+  };
   async function webhook(type: string, object: Record<string, unknown>, id?: string) {
     const { body, signature } = sandbox!.sign(type, object, id);
     return rawWebhook(body, signature);
@@ -93,7 +99,7 @@ export async function world(opts: { ai?: Classifier | null; env?: Record<string,
   const notices = async (b: { id: string }) => (await db.query('select type from notifications where advertiser_id = $1 order by id', [b.id])).rows.map((r) => r.type as string);
 
   return {
-    ...built, cfg, call, account, boss, business, review, bid, paid, pay, webhook, rawWebhook, board, shown, names, campaign, payment, notices, mails,
+    ...built, cfg, call, account, boss, business, review, bid, start, paid, pay, webhook, rawWebhook, board, shown, names, campaign, payment, notices, mails,
     advance(ms: number) { offset += ms; setClockOffset(offset); },
     /** Moves the clock to a moment, given in UTC. */
     goTo(iso: string) { offset = Date.parse(iso) - Date.now(); setClockOffset(offset); },
