@@ -83,8 +83,7 @@ function businessPanel(b) {
   if (['rejected', 'suspended'].includes(b.ad_status)) {
     panel.append(h('p', { class: 'msg bad' }, `We can’t show this website, so it can’t bid. ${b.review_note ?? ''}`));
   } else if (bid?.status === 'awaiting_approval') {
-    panel.append(h('p', { class: 'msg' }, h('strong', {}, `You’d be #${bid.position} for ${dayName(bid.day)}.`), ` We’ve got your ${eur(bid.held_cents)} and we’re checking your ad. Your place counts once it’s approved.`),
-      form({}, async () => { await api(`/api/bids/${bid.id}/cancel`, {}); await load(); }, h('button', { class: 'btn quiet' }, 'Changed your mind? Cancel for a full refund')));
+    panel.append(h('p', { class: 'msg' }, h('strong', {}, `You’d be #${bid.position} for ${dayName(bid.day)}.`), ` We’ve got your ${eur(bid.held_cents)} and we’re checking your ad. Your place counts once it’s approved.`));
   } else if (bid) {
     panel.append(h('div', { class: 'two' },
       h('div', {}, h('p', { class: 'rank' }, h('b', {}, `#${bid.position}`), h('span', {}, `of ${me.bidders} for ${dayName(bid.day)}`)),

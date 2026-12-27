@@ -13,6 +13,8 @@ This creates the site and its database from `render.yaml`, on the free plan and 
 1. In Render, open the `throneday` service, then Environment, and copy `ADMIN_SETUP_CODE`.
 2. Go to `/admin` on your site, create the administrator login, and enter the code. It works once.
 
+To use Stripe's test mode, set `PAYMENTS_MODE` to `auto` and `STRIPE_SECRET_KEY` to your test key (`sk_test_...`) in Render's Environment page. The site registers its own webhook.
+
 The free database is deleted some time after 30 days unless you upgrade it, and free services cannot send email through SMTP.
 
 ## Run it

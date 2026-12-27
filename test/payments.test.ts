@@ -174,16 +174,16 @@ describe('refunds and chargebacks', () => {
     assert.deepEqual(await w.names(), []);
   });
 
-  it('rejecting or cancelling before approval refunds in full', async () => {
+  it('rejecting before approval refunds in full, and there is no way to cancel', async () => {
     const a = await w.business('Alpha', { approve: false }), b = await w.business('Beta', { approve: false });
     const pa = await w.pay(a, 50), pb = await w.pay(b, 60);
     await w.review(a, 'reject');
     const c = await w.campaign(b);
-    assert.equal((await w.call('POST', `/api/bids/${c.id}/cancel`, a.cookie)).status, 409, 'not someone else\'s');
-    assert.equal((await w.call('POST', `/api/bids/${c.id}/cancel`, b.cookie)).status, 200);
+    assert.equal((await w.call('POST', `/api/bids/${c.id}/cancel`, b.cookie)).status, 404);
+    assert.equal((await w.payment(pb.paymentId)).status, 'held');
     await w.worker.runOnce();
     await new Promise((r) => setTimeout(r, 100));
-    for (const p of [pa, pb]) assert.equal((await w.payment(p.paymentId)).status, 'refunded');
+    assert.equal((await w.payment(pa.paymentId)).status, 'refunded');
     assert.equal((await w.call('GET', '/api/stats')).json.lifetime.confirmedCents, 0);
   });
 

@@ -5,6 +5,9 @@ import http from 'node:http';
 import Stripe from 'stripe';
 import { loadConfig } from '../src/config.ts';
 import { stripeProvider } from '../src/provider.ts';
+import { ensureTestWebhook } from '../src/stripe-setup.ts';
+import { connect, migrate } from '../src/db.ts';
+import { createDatabase, DB_URL } from './helpers.ts';
 
 async function standIn(answer: (path: string) => object) {
   const seen: { path: string; headers: http.IncomingHttpHeaders; body: string }[] = [];
@@ -56,4 +59,28 @@ it('asks Claude for categories from a fixed list and refuses an unusable answer'
     stop = 'refusal';
     await assert.rejects(ask('website', 'x'), /refusal/);
   } finally { s.close(); }
+});
+
+it('connects to Stripe test mode with nothing but a key, once', async () => {
+  const auto = (key?: string) => loadConfig({ PAYMENTS_MODE: 'auto', PUBLIC_ORIGIN: 'https://site.test.dev', DATABASE_URL: DB_URL, ...(key ? { STRIPE_SECRET_KEY: key } : {}) });
+  assert.equal(auto().paymentsMode, 'sandbox');
+  assert.equal(auto(' sk_test_abc ').paymentsMode, 'stripe_test');
+  assert.throws(() => auto('sk_live_abc'), /required|sign|draft/i, 'a live key does not switch on real money');
+  assert.throws(() => auto('pk_test_abc'), /required|match/i, 'the publishable key is refused');
+  const s = await standIn(() => ({ id: 'we_1', secret: 'whsec_made' }));
+  await createDatabase();
+  const db = connect(DB_URL);
+  try {
+    await db.query('drop schema public cascade; create schema public');
+    await migrate(db);
+    const opts = { host: '127.0.0.1', port: s.port, protocol: 'http' as const };
+    for (let i = 0; i < 2; i++) { const cfg = auto('sk_test_abc'); await ensureTestWebhook(cfg, db, opts); assert.equal(cfg.webhookSecret, 'whsec_made'); }
+    assert.equal(s.seen.length, 1, 'the second start reuses it');
+    const f = new URLSearchParams(s.seen[0]!.body);
+    assert.equal(f.get('url'), 'https://site.test.dev/webhooks/payments');
+    assert.equal([...f.keys()].filter((k) => k.startsWith('enabled_events')).length, 8);
+    await ensureTestWebhook(auto('sk_test_other'), db, opts);
+    assert.equal(s.seen.length, 2, 'another account gets its own');
+    assert.ok(!JSON.stringify((await db.query('select * from stripe_webhooks')).rows).includes('sk_test'), 'the key itself is not stored');
+  } finally { await db.end(); s.close(); }
 });

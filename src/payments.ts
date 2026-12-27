@@ -127,7 +127,6 @@ const REFUND_REASONS = {
   not_approved_in_time: 'we did not approve your ad before bidding closed',
   left_ranking: 'your bid was no longer in the ranking',
   position_unavailable: 'first place was no longer available at your bid, and you chose a refund in that case',
-  cancelled_by_advertiser: 'you cancelled your bid',
   suspended: 'the advertisement was suspended',
 } as const;
 type RefundReason = keyof typeof REFUND_REASONS;
@@ -317,19 +316,6 @@ export async function refundUnapproved(c: Tx, now: Date) {
     `select p.* from payments p join campaigns c on c.id = p.campaign_id
       where c.status = 'awaiting_approval' and p.status = 'held' and c.starts_at <= $1 for update of p`, [now]);
   for (const p of rows) await closeHeld(c, p, now);
-}
-
-/** An advertiser can back out, with a full refund, until the ad is approved. */
-export async function cancelHeldCampaign(db: Db, advertiserId: string, campaignId: string) {
-  await tx(db, async (c) => {
-    const now = await lockAuction(c);
-    const p = (await c.query(
-      `select p.* from payments p join campaigns c on c.id = p.campaign_id
-        where c.id = $1 and p.advertiser_id = $2 and c.status = 'awaiting_approval' and p.status = 'held' for update of p`, [campaignId, advertiserId])).rows[0];
-    if (!p) throw new UserError(409, 'not_cancellable', 'Only a bid whose ad is still being checked can be cancelled.');
-    await queueRefund(c, p, 'cancelled_by_advertiser', now);
-    await c.query(`update campaigns set status = 'cancelled', end_reason = 'cancelled_by_advertiser' where id = $1`, [campaignId]);
-  });
 }
 
 /** Sends queued refunds. Leased, retried with backoff, and idempotent at the provider. */

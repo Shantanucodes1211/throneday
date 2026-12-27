@@ -92,5 +92,6 @@ export function showToday(visitors) {
 let cfg;
 export const config = () => (cfg ??= api('/api/config'));
 tick();
-config().then((c) => { $('testmode').hidden = c.mode === 'stripe_live'; }).catch(() => {});
+config().then((c) => { $('testmode').hidden = c.mode === 'stripe_live';
+  if (c.mode === 'stripe_test') $('testmode').textContent = 'Test mode. Nobody gets charged. Pay with the test card 4242 4242 4242 4242, any future date and any CVC, never a real card.'; }).catch(() => {});
 api('/api/pageview', {}).then(() => api('/api/stats')).then((s) => showToday(s.visitors.today)).catch(() => {});

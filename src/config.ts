@@ -11,7 +11,9 @@ export const TERMS_VERSION = '2026-12-draft-3';
 /** Reads and validates configuration. Throws instead of starting in an unsafe state. */
 export function loadConfig(env: Record<string, string | undefined>) {
   const production = env.NODE_ENV === 'production';
-  const mode = (env.PAYMENTS_MODE ?? 'sandbox') as PaymentsMode;
+  // "auto": simulated until a Stripe key is there, then whatever that key is. A live key still meets every lock below.
+  const auto = !env.STRIPE_SECRET_KEY ? 'sandbox' : /^(sk|rk)_test_/.test(env.STRIPE_SECRET_KEY.trim()) ? 'stripe_test' : 'stripe_live';
+  const mode = (env.PAYMENTS_MODE === 'auto' ? auto : env.PAYMENTS_MODE ?? 'sandbox') as PaymentsMode;
   if (!['sandbox', 'stripe_test', 'stripe_live'].includes(mode)) throw new Error(`Unknown PAYMENTS_MODE "${mode}"`);
   const need = (k: string) => {
     const v = env[k];
@@ -26,8 +28,9 @@ export function loadConfig(env: Record<string, string | undefined>) {
   let stripeKey = '';
   let webhookSecret = `whsec_${randomBytes(24).toString('hex')}`;
   if (mode !== 'sandbox') {
-    stripeKey = need('STRIPE_SECRET_KEY');
-    webhookSecret = need('STRIPE_WEBHOOK_SECRET');
+    stripeKey = need('STRIPE_SECRET_KEY').trim();
+    // In test mode the site can register its own webhook at startup: see stripe-setup.ts.
+    webhookSecret = mode === 'stripe_live' ? need('STRIPE_WEBHOOK_SECRET') : env.STRIPE_WEBHOOK_SECRET?.trim() ?? '';
     const live = /^(sk|rk)_live_/.test(stripeKey);
     if (live !== (mode === 'stripe_live')) throw new Error(`STRIPE_SECRET_KEY does not match PAYMENTS_MODE=${mode}`);
   }

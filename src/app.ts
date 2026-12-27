@@ -9,7 +9,7 @@ import { clock, connect } from './db.ts';
 import { UserError, notFound } from './errors.ts';
 import * as auth from './auth.ts';
 import { sandboxProvider, stripeProvider, type PaymentProvider, type SandboxProvider } from './provider.ts';
-import { bidByLink, cancelHeldCampaign, createBid, handleWebhook, reviewAd } from './payments.ts';
+import { bidByLink, createBid, handleWebhook, reviewAd } from './payments.ts';
 import { amountToFirst, days, minimumWinningBid, openRanking, shownRanking, wouldLead } from './auction.ts';
 import { archive, liveSnapshot, publicConfig, publicStats, recentActivity } from './public.ts';
 import { recordClick, recordPageview, type Placement } from './traffic.ts';
@@ -244,10 +244,6 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
       fallback: { enum: ['keep', 'refund'] }, acceptTerms: { const: true }, termsVersion: str(1, 40), idempotencyKey: str(8, 100),
     }),
   }, async (req) => createBid(db, provider, cfg.siteTimezone, req.user!.id, req.body as any));
-  app.post('/api/bids/:id/cancel', { preHandler: requireUser, schema: { params: idParam, ...body({}) } }, async (req) => {
-    await cancelHeldCampaign(db, req.user!.id, (req.params as { id: string }).id);
-    return { ok: true };
-  });
   app.post('/api/preferences', { preHandler: requireUser, schema: body({ bidding: { type: 'boolean' }, service: { type: 'boolean' } }) }, async (req) => {
     const p = req.body as { bidding: boolean; service: boolean };
     await db.query('update advertisers set notify_bidding = $2, notify_service = $3 where id = $1', [req.user!.id, p.bidding, p.service]);

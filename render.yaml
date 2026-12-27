@@ -1,4 +1,4 @@
-# Public test version on Render's free plan: simulated payments, no real money.
+# Public test version on Render's free plan: test payments, no real money.
 # Free limits: the site sleeps when nobody visits, and the database expires after 30 days.
 services:
   - type: web
@@ -15,7 +15,9 @@ services:
       - key: NODE_ENV
         value: staging
       - key: PAYMENTS_MODE
-        value: sandbox
+        value: auto # simulated until STRIPE_SECRET_KEY is set, then Stripe's test mode
+      - key: STRIPE_SECRET_KEY
+        sync: false # paste it in Render, never in this file
       - key: HOST
         value: 0.0.0.0
       - key: TRUST_PROXY_HOPS
