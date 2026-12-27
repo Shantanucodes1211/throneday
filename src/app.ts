@@ -352,6 +352,14 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
     })[k] ?? '');
     app.get(`/${name}`, async (_req, reply) => reply.type('text/html; charset=utf-8').send(html));
   }
+  // Shared links and search engines need full addresses, so the front page is filled in once at startup.
+  const front = (await readFile(new URL('../public/index.html', import.meta.url), 'utf8')).replaceAll('{{origin}}', cfg.publicOrigin);
+  for (const path of ['/', '/index.html']) app.get(path, async (_req, reply) => reply.type('text/html; charset=utf-8').send(front));
+  const isLive = cfg.paymentsMode === 'stripe_live';
+  app.get('/robots.txt', async (_req, reply) => reply.type('text/plain').send(isLive
+    ? `User-agent: *\nDisallow: /api/\nDisallow: /go/\nDisallow: /admin\n\nSitemap: ${cfg.publicOrigin}/sitemap.xml\n` : 'User-agent: *\nDisallow: /\n'));
+  app.get('/sitemap.xml', async (_req, reply) => reply.type('application/xml').send(
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/archive', '/terms'].map((p) => `<url><loc>${cfg.publicOrigin}${p}</loc></url>`).join('')}</urlset>\n`));
   await app.register(fastifyStatic, { root: fileURLToPath(new URL('../public/', import.meta.url)), extensions: ['html'], cacheControl: true, maxAge: cfg.production ? '5m' : 0 });
   app.setNotFoundHandler((req, reply) => (req.url.startsWith('/api/')
     ? reply.code(404).send({ error: 'not_found', message: 'Not found.' }) : reply.code(404).type('text/plain').send('Page not found.')));

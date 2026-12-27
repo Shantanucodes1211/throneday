@@ -231,6 +231,15 @@ describe('launch safety', () => {
     assert.ok(page.includes('Weg 1<br>12345 Ort') && page.includes('mailto:ada@x.dev') && !page.includes('<b>Test') && !page.includes('{{'));
     assert.ok(!(await w.call('GET', '/privacy')).body.includes('{{'));
   });
+  it('gives shared links a full address and picture, and keeps test sites out of search engines', async () => {
+    for (const path of ['/', '/index.html']) {
+      const page = (await w.call('GET', path)).body;
+      assert.ok(page.includes('content="http://localhost:3000/share.png"') && !page.includes('{{'));
+    }
+    assert.equal((await w.call('GET', '/share.png')).headers['content-type'], 'image/png');
+    assert.match((await w.call('GET', '/robots.txt')).body, /Disallow: \/\n/);
+    assert.match((await w.call('GET', '/sitemap.xml')).body, /<loc>http:\/\/localhost:3000\/archive<\/loc>/);
+  });
   it('labels sandbox figures as sandbox', async () => assert.equal((await w.call('GET', '/api/stats')).json.mode, 'sandbox'));
 });
 
