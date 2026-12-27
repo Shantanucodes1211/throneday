@@ -4,7 +4,7 @@ import type { Config } from './config.ts';
 import type { PaymentProvider } from './provider.ts';
 import type { Mailer } from './mail.ts';
 import { announceDays, lockAuction, sendReminders } from './auction.ts';
-import { closeStaleCheckouts, processRefunds, refundUnapproved } from './payments.ts';
+import { closeStaleCheckouts, processRefunds, publishWaiting, refundUnapproved } from './payments.ts';
 import { deliverEmails } from './notifications.ts';
 import { classifyPending, type Classifier } from './matching.ts';
 import type { Site } from './sitefetch.ts';
@@ -16,6 +16,7 @@ import { forgetVisitors } from './traffic.ts';
  */
 export function createWorker(d: { db: Db; cfg: Config; provider: PaymentProvider; mailer: Mailer; ai: Classifier | null; fetchPage?: (url: string) => Promise<Site> }) {
   const jobs: [string, () => Promise<unknown>][] = [
+    ...(d.cfg.reviewFirst ? [] : [['publishing', () => publishWaiting(d.db)] as [string, () => Promise<unknown>]]),
     ['auction', () => tx(d.db, async (c) => {
       const now = await lockAuction(c);
       await refundUnapproved(c, now);

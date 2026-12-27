@@ -1,6 +1,5 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from 'node:crypto';
 import type { Db } from './db.ts';
-import { tx } from './db.ts';
 import { UserError } from './errors.ts';
 
 const PARAMS: ScryptOptions = { N: 2 ** 16, r: 8, p: 1, maxmem: 128 * 1024 * 1024 };
@@ -18,14 +17,14 @@ async function verifyPassword(pw: string, stored: string) {
 }
 const decoy = hashPassword(randomBytes(16).toString('hex')); // an unknown email costs the same time as a wrong password
 
-/** Makes this user the first administrator. Works only with the deployment's own code, and only until there is one. */
+/**
+ * Makes this account an administrator. Whoever can read the deployment's settings already controls the site,
+ * so the code keeps working: it is also the way back in when an administrator is locked out.
+ */
 export async function claimAdmin(db: Db, advertiserId: string, code: string, expected: string | null) {
   const ok = expected !== null && timingSafeEqual(sha(code), sha(expected));
-  const done = ok && (await tx(db, async (c) => {
-    await c.query('select pg_advisory_xact_lock(727002)');
-    return (await c.query('update advertisers set is_admin = true where id = $1 and password_hash is not null and not exists (select 1 from advertisers where is_admin)', [advertiserId])).rowCount;
-  }));
-  if (!done) throw new UserError(403, 'setup_refused', 'That code is not right, or this site already has an administrator.');
+  const done = ok && (await db.query('update advertisers set is_admin = true where id = $1 and password_hash is not null', [advertiserId])).rowCount;
+  if (!done) throw new UserError(403, 'setup_refused', 'That code is not right. In Render, open Environment and copy the value of ADMIN_SETUP_CODE with its copy button.');
 }
 
 export const SESSION_DAYS = 14;

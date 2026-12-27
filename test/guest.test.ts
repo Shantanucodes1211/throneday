@@ -92,15 +92,44 @@ describe('coming back without an account', () => {
     assert.equal((await w.call('POST', '/api/admin/claim', s.cookie, { code: 'a-long-setup-code' })).status, 403);
     assert.equal((await w.call('GET', '/api/admin/overview', s.cookie)).status, 401);
   });
-  it('lets the company fix its text until it is checked, and publishes what the administrator saw', async () => {
-    const s = await w.start('kiln.com', 40); await w.paid(s.json.paymentId, 40);
-    const id = await idOf(), edit = (cookie: string) => w.call('POST', `/api/businesses/${id}`, cookie, { name: 'Kiln', description: 'Coffee roasted every day.' });
-    assert.equal((await edit((await w.start('other.com', 20)).cookie)).status, 409);
-    assert.equal((await edit(s.cookie)).status, 200);
+});
+
+describe('no approval needed', () => {
+  beforeEach(async () => { await w.close(); w = await world({ env: { REVIEW_ADS: '' } }); });
+  it('publishes a paid ad at once, with its text and category from the website', async () => {
+    const s = await w.start('kiln.com', 40);
+    assert.equal((await w.paid(s.json.paymentId, 40)).outcome, 'applied');
+    assert.deepEqual(await w.names(), ['kiln.com'], 'visible before the website was even read');
     await w.worker.runOnce();
-    assert.equal((await me(s.cookie)).businesses[0].name, 'Kiln', 'the website no longer overwrites it');
-    await w.call('POST', `/api/admin/businesses/${id}/review`, w.boss.cookie, { decision: 'approve', categories: ['food'], note: '', name: 'Kiln Coffee', description: 'Coffee roasted every day.' });
-    assert.deepEqual(await w.names(), ['Kiln Coffee']);
-    assert.equal((await edit(s.cookie)).status, 409);
+    assert.deepEqual((await w.board()).tomorrow.campaigns.map((c: any) => [c.name, c.description, c.categories]), [['Read From Site', 'Read from the website itself.', ['other']]]);
+    w.goTo('2027-01-11T23:00:01Z');
+    assert.deepEqual(await w.shown(), ['Read From Site']);
+  });
+  it('shows nothing for an unpaid link', async () => {
+    await w.start('kiln.com', 40); await w.worker.runOnce();
+    assert.deepEqual(await w.names(), []);
+    assert.equal((await w.call('GET', '/api/admin/overview', w.boss.cookie)).json.payments.length, 0);
+  });
+  it('publishes bids that were paid while approval was still required', async () => {
+    await w.close(); w = await world();
+    const s = await w.start('kiln.com', 40);
+    assert.equal((await w.paid(s.json.paymentId, 40)).outcome, 'held');
+    w.cfg.reviewFirst = false;
+    const { publishWaiting } = await import('../src/payments.ts');
+    await publishWaiting(w.db); await publishWaiting(w.db);
+    assert.equal((await w.names()).length, 1);
+  });
+  it('lets the administrator follow payments, correct an ad, and remove one for good', async () => {
+    const s = await w.start('kiln.com', 40); await w.paid(s.json.paymentId, 40);
+    const o = (await w.call('GET', '/api/admin/overview', w.boss.cookie)).json;
+    assert.deepEqual([o.payments[0].amount_cents, o.payments[0].status, o.payments[0].url], [4000, 'applied', 'https://kiln.com/']);
+    const id = o.approved[0].id, text = { name: 'Kiln Coffee', description: 'Coffee roasted every day.', categories: ['food'] };
+    assert.equal((await w.call('POST', `/api/admin/businesses/${id}/text`, s.cookie, text)).status, 401, 'companies cannot');
+    assert.equal((await w.call('POST', `/api/admin/businesses/${id}/text`, w.boss.cookie, text)).status, 200);
+    await w.worker.runOnce();
+    assert.deepEqual((await w.board()).tomorrow.campaigns.map((c: any) => [c.name, c.categories]), [['Kiln Coffee', ['food']]], 'the website does not undo it');
+    await w.review({ businessId: id }, 'suspend');
+    assert.deepEqual(await w.names(), []);
+    assert.equal((await w.start('www.kiln.com', 50)).json.error, 'ad_not_eligible');
   });
 });

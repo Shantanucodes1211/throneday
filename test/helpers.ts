@@ -31,7 +31,7 @@ export async function world(opts: { ai?: Classifier | null; env?: Record<string,
   setClockOffset(offset);
 
   const mails: { to: string; subject: string; text: string }[] = [];
-  const cfg = loadConfig({ DATABASE_URL: DB_URL, PUBLIC_ORIGIN: ORIGIN, RATE_LIMITS: 'off', TRUST_PROXY_HOPS: '1', ...opts.env });
+  const cfg = loadConfig({ DATABASE_URL: DB_URL, PUBLIC_ORIGIN: ORIGIN, RATE_LIMITS: 'off', TRUST_PROXY_HOPS: '1', REVIEW_ADS: 'first', ...opts.env });
   const built = await buildApp(cfg, { ai: opts.ai ?? null, fetchPage: opts.fetchPage ?? (async () => ({ text: 'stub page', name: 'Read From Site', description: 'Read from the website itself.' })), mailer: { async send(to, subject, text) { mails.push({ to, subject, text }); } } });
   const { app, db, sandbox } = built;
 

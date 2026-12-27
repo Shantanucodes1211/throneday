@@ -50,8 +50,8 @@ export async function classifyPending(db: Db, ai: Classifier | null, fetchPage: 
     let page: Site | null = null;
     try { page = await fetchPage(b.url); } catch (e) { console.warn('website not readable, classifying from the ad text', { business: b.id, error: (e as Error).message }); }
     if (page && b.auto_details) {
-      // Only while nobody has edited or approved the ad: approved text never changes by itself.
-      await db.query(`update businesses set name = coalesce($2, name), description = coalesce($3, description) where id = $1 and auto_details and ad_status = 'pending'`, [b.id, page.name, page.description]);
+      // Text a person has edited or approved never changes by itself.
+      await db.query(`update businesses set name = coalesce($2, name), description = coalesce($3, description) where id = $1 and auto_details and ad_status in ('pending','approved')`, [b.id, page.name, page.description]);
     }
     const site = page?.text;
     const text = `${b.name}\n${b.description}\n${site ?? ''}`;
@@ -61,6 +61,8 @@ export async function classifyPending(db: Db, ai: Classifier | null, fetchPage: 
       try { categories = await ai('website', text); by = site ? 'AI, website' : 'AI, ad text only'; } catch (e) { console.warn('AI classification failed, using keywords', { business: b.id, error: (e as Error).message }); }
     }
     categories ??= topCategories(text);
+    // An ad that published itself has no category from a person yet, so it takes the suggestion.
+    if (categories.length) await db.query(`update businesses set categories = $2 where id = $1 and auto_details and ad_status = 'approved'`, [b.id, categories]);
     await db.query('update businesses set suggested_categories = $2, classified_by = $3, classified_at = clock_timestamp() where id = $1', [b.id, categories, by]);
   }
 }
@@ -73,7 +75,7 @@ async function queryCategories(q: string, ai: Classifier | null): Promise<string
   const hit = cache.get(key);
   if (hit) return hit;
   try {
-    const found = await ai('search', q);
+    const found = (await ai('search', q)).filter((c) => c !== 'other'); // "other" says nothing about relevance
     if (cache.size >= 2000) cache.delete(cache.keys().next().value!);
     cache.set(key, found);
     return found;

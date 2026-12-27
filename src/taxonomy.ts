@@ -24,6 +24,7 @@ export const TAXONOMY: Record<string, { label: string; words: string[] }> = {
   shopping: { label: 'Shops and gifts', words: ['gift', 'shop', 'online shop', 'store', 'book', 'bookshop', 'stationery', 'flower', 'florist', 'geschenk', 'blumen'] },
   software: { label: 'Software and apps', words: ['software', 'saas', 'app', 'crm', 'automation', 'api', 'developer', 'programming', 'software development', 'analytics', 'project management', 'accounting software'] },
   travel: { label: 'Travel and hotels', words: ['hotel', 'travel', 'flight', 'holiday', 'vacation', 'hostel', 'tour', 'tourism', 'airbnb', 'camping', 'cruise', 'reise', 'urlaub', 'ferienwohnung'] },
+  other: { label: 'Other', words: [] },
 };
 export const CATEGORY_IDS = Object.keys(TAXONOMY);
 

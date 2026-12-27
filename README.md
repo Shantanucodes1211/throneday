@@ -75,12 +75,12 @@ Details worth knowing:
 
 - Companies have no accounts. They enter a link and pay. A cookie remembers them, and a private link opens their page elsewhere.
 - The same link is the same business, whoever pays. A second bid tops it up and costs only the difference.
-- An ad's name and description are read from its website. The administrator can correct them, and what the administrator approves is what is published.
+- An ad's name and description are read from its website. The administrator can correct them.
 - The smallest bid is EUR 10. Raising a bid charges only the difference.
 - Being outbid means a lower rank, not a refund.
 - An amount above the leader but less than EUR 10 above is refused, because it could not take first place. If a race still produces one, the leader keeps first place until someone reaches EUR 10 more.
 - A payment confirmed after closing is refunded. It never moves to another day.
-- An ad must be approved once. A bid whose ad is not approved by midnight is refunded.
+- A paid ad publishes itself. Administrators see payments at `/admin`, and can edit or remove an ad afterwards. Set `REVIEW_ADS=first` to approve each new website before it appears; bids not approved by midnight are then refunded.
 - A final ranking takes no more bids, but refunds, chargebacks and suspensions still remove money or businesses from it.
 - Suspending an advertiser refunds the bid for tomorrow, but not the day being shown.
 - The day in a bid request must be the day open for bidding, so a form left open past midnight cannot buy the wrong day.

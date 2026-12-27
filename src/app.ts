@@ -230,13 +230,6 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
     if (name.length < 2 || description.length < 10) throw new UserError(400, 'invalid_input', 'Fill in the name, and a description of at least 10 characters.');
     return { name, description };
   };
-  app.post('/api/businesses/:id', { ...limit(20), preHandler: requireUser, schema: { params: idParam, ...body(details) } }, async (req) => {
-    const d = cleanDetails(req.body as any);
-    const r = await db.query(`update businesses set name = $3, description = $4, auto_details = false where id = $1 and advertiser_id = $2 and ad_status = 'pending'`,
-      [(req.params as { id: string }).id, req.user!.id, d.name, d.description]);
-    if (!r.rowCount) throw new UserError(409, 'not_editable', 'This ad has already been checked, so its text can no longer change.');
-    return { ok: true };
-  });
   app.post('/api/bids', {
     ...limit(20), preHandler: requireUser,
     schema: body({
@@ -260,7 +253,11 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
       `select * from (select b.id, b.name, b.url, b.description, b.suggested_categories, b.classified_by, b.created_at, a.email,
               (select p.amount_cents from payments p join campaigns c on c.id = p.campaign_id where c.business_id = b.id and p.status = 'held' limit 1) as held_cents
          from businesses b join advertisers a on a.id = b.advertiser_id where b.ad_status = 'pending') q where held_cents is not null order by created_at limit 100`)).rows,
-    approved: (await db.query(`select id, name, url, categories from businesses where ad_status = 'approved' order by reviewed_at desc limit 100`)).rows,
+    approved: (await db.query(`select id, name, url, description, categories from businesses where ad_status = 'approved' order by reviewed_at desc limit 100`)).rows,
+    payments: (await db.query(
+      `select p.id, b.name, b.url, c.day, p.kind, p.amount_cents, p.status, p.refunded_cents, p.disputed_cents, p.confirmed_at
+         from payments p join campaigns c on c.id = p.campaign_id join businesses b on b.id = c.business_id
+        where p.confirmed_at is not null order by p.confirmed_at desc limit 100`)).rows,
     refunds: (await db.query(
       `select p.id, b.name, p.amount_cents, p.status, p.refund_reason, p.refund_attempts, p.refund_error, p.confirmed_at
          from payments p join campaigns c on c.id = p.campaign_id join businesses b on b.id = c.business_id
@@ -276,12 +273,21 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
       r.name && r.description ? cleanDetails({ name: r.name, description: r.description }) : undefined) };
   });
 
+  app.post('/api/admin/businesses/:id/text', { preHandler: requireAdmin, schema: { params: idParam, ...body({ ...details, categories: { type: 'array', minItems: 1, maxItems: 3, uniqueItems: true, items: { enum: CATEGORY_IDS } } }) } }, async (req) => {
+    const r = req.body as { name: string; description: string; categories: string[] };
+    const d = cleanDetails(r);
+    const done = await db.query('update businesses set name = $2, description = $3, categories = $4, auto_details = false where id = $1', [(req.params as { id: string }).id, d.name, d.description, r.categories]);
+    if (!done.rowCount) throw notFound('Business');
+    await db.query(`select pg_notify('auction', '')`);
+    return { ok: true };
+  });
+
   // --- Payment provider events ---
   app.post('/webhooks/payments', { config: { rateLimit: false } }, async (req, reply) => {
     let event;
     try { event = provider.verify(req.body as Buffer, String(req.headers['stripe-signature'] ?? '')); } catch { return reply.code(400).send({ error: 'bad_signature' }); }
     if (cfg.paymentsMode !== 'sandbox' && event.livemode !== (cfg.paymentsMode === 'stripe_live')) return reply.code(400).send({ error: 'wrong_mode' });
-    const outcome = await handleWebhook(db, provider.name, event);
+    const outcome = await handleWebhook(db, provider.name, event, cfg.reviewFirst);
     req.log.info({ event: event.id, type: event.type, outcome }, 'payment event');
     return { outcome };
   });

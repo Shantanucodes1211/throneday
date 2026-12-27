@@ -154,7 +154,7 @@ async function deliver(c: Tx, p: any, now: Date) {
   return 'applied';
 }
 
-async function onPaid(c: Tx, s: Stripe.Checkout.Session, now: Date): Promise<string> {
+async function onPaid(c: Tx, s: Stripe.Checkout.Session, now: Date, reviewFirst: boolean): Promise<string> {
   const p = (await c.query('select * from payments where id::text = $1 for update', [s.metadata?.payment_id ?? ''])).rows[0];
   if (!p) return 'ignored:unknown_payment';
   if (!['created', 'abandoned'].includes(p.status)) return 'ignored:already_confirmed'; // a second event for the same payment
@@ -185,6 +185,12 @@ async function onPaid(c: Tx, s: Stripe.Checkout.Session, now: Date): Promise<str
   const live = await c.query(`select 1 from campaigns where business_id = $1 and day = $2 and status in ('entered','awaiting_approval')`, [campaign.business_id, campaign.day]);
   if (live.rowCount) return refuse('duplicate_campaign');
   if (['rejected', 'suspended'].includes(campaign.ad_status)) return refuse('ad_not_approved');
+  if (campaign.ad_status === 'pending' && !reviewFirst) {
+    // Paid is enough: the ad publishes itself. An administrator can edit or remove it afterwards.
+    await c.query(`update businesses set ad_status = 'approved', reviewed_at = $2,
+        categories = case when cardinality(suggested_categories) > 0 then suggested_categories else '{other}' end where id = $1`, [campaign.business_id, now]);
+    campaign.ad_status = 'approved';
+  }
   if (campaign.ad_status === 'approved') return deliver(c, p, now);
   await c.query(`update payments set status = 'held' where id = $1`, [p.id]);
   await c.query(`update campaigns set status = 'awaiting_approval' where id = $1`, [p.campaign_id]);
@@ -217,11 +223,11 @@ async function onReversal(c: Tx, paymentId: string | null, intent: string | null
   return 'adjusted';
 }
 
-async function dispatch(c: Tx, e: Stripe.Event, now: Date): Promise<string> {
+async function dispatch(c: Tx, e: Stripe.Event, now: Date, reviewFirst: boolean): Promise<string> {
   switch (e.type) {
     case 'checkout.session.completed':
     case 'checkout.session.async_payment_succeeded':
-      return e.data.object.payment_status === 'paid' ? onPaid(c, e.data.object, now) : 'ignored:not_paid';
+      return e.data.object.payment_status === 'paid' ? onPaid(c, e.data.object, now, reviewFirst) : 'ignored:not_paid';
     case 'checkout.session.expired':
     case 'checkout.session.async_payment_failed': {
       const id = e.data.object.metadata?.payment_id ?? '';
@@ -250,11 +256,11 @@ async function dispatch(c: Tx, e: Stripe.Event, now: Date): Promise<string> {
  * Applies one verified provider event. The event id is stored in the same transaction as its effects:
  * a duplicate is a no-op, and a failure rolls both back so the provider's retry gets a clean run.
  */
-export async function handleWebhook(db: Db, providerName: string, e: Stripe.Event): Promise<string> {
+export async function handleWebhook(db: Db, providerName: string, e: Stripe.Event, reviewFirst = false): Promise<string> {
   return tx(db, async (c) => {
     const first = await c.query('insert into webhook_events (event_id, provider, type) values ($1,$2,$3) on conflict do nothing', [e.id, providerName, e.type]);
     if (!first.rowCount) return 'duplicate';
-    const outcome = await dispatch(c, e, await lockAuction(c));
+    const outcome = await dispatch(c, e, await lockAuction(c), reviewFirst);
     await c.query('update webhook_events set outcome = $2 where event_id = $1', [e.id, outcome]);
     return outcome;
   });
@@ -316,6 +322,14 @@ export async function refundUnapproved(c: Tx, now: Date) {
     `select p.* from payments p join campaigns c on c.id = p.campaign_id
       where c.status = 'awaiting_approval' and p.status = 'held' and c.starts_at <= $1 for update of p`, [now]);
   for (const p of rows) await closeHeld(c, p, now);
+}
+
+/** Publishes ads that were paid while approval was still required. */
+export async function publishWaiting(db: Db) {
+  const { rows } = await db.query(
+    `select distinct b.id, b.suggested_categories from businesses b join campaigns c on c.business_id = b.id
+      where b.ad_status = 'pending' and c.status = 'awaiting_approval' and c.starts_at > $1`, [await clock(db)]);
+  for (const b of rows) await reviewAd(db, b.id, 'approve', b.suggested_categories.length ? b.suggested_categories : ['other'], '');
 }
 
 /** Sends queued refunds. Leased, retried with backoff, and idempotent at the provider. */

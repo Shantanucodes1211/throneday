@@ -95,12 +95,6 @@ function businessPanel(b) {
   } else {
     panel.append(h('h3', {}, `Bid for ${dayName(me.tomorrow.day)}`), bidForm(b));
   }
-  if (b.own && b.ad_status === 'pending') {
-    panel.append(h('details', { class: 'edit' }, h('summary', {}, 'How your ad will look'), form({ class: 'narrow' }, async (d) => { await api(`/api/businesses/${b.id}`, d); await load(); },
-      field('Name', h('input', { name: 'name', minLength: 2, maxLength: 80, required: true, value: b.name })),
-      field('Description', h('textarea', { name: 'description', rows: 3, minLength: 10, maxLength: 200, required: true }, b.description), 'We read these from your website. You can change them until we’ve checked your ad.'),
-      h('button', { class: 'btn quiet' }, 'Save'))));
-  }
   return panel;
 }
 
@@ -136,7 +130,7 @@ function render() {
     h('tbody', {}, me.payments.map((p) => h('tr', {}, h('td', {}, p.confirmed_at ? when(p.confirmed_at) : ''), h('td', {}, dayName(p.day)), h('td', {}, p.kind === 'initial' ? 'Opening bid' : 'Added to bid'), h('td', { class: 'num' }, eur(p.amount_cents)),
       h('td', {}, PAY[p.status], p.status === 'applied' && p.refunded_cents ? `, ${eur(p.refunded_cents)} refunded` : '', p.disputed_cents ? `, ${eur(p.disputed_cents)} disputed` : '')))))));
   main.replaceChildren(title, notice,
-    ...(me.email ? [h('p', {}, `Logged in as ${me.email}. `, me.isAdmin && h('a', { href: '/admin' }, 'Review advertisements'), ' ', h('button', { class: 'btn quiet', type: 'button', onclick: async () => { await api('/api/logout', {}); stranger(); } }, 'Log out'))] : []),
+    ...(me.email ? [h('p', {}, `Logged in as ${me.email}. `, me.isAdmin && h('a', { href: '/admin' }, 'Admin'), ' ', h('button', { class: 'btn quiet', type: 'button', onclick: async () => { await api('/api/logout', {}); stranger(); } }, 'Log out'))] : []),
     ...me.businesses.map(businessPanel), ...(me.businesses.length ? [] : [claimPanel('Bid for tomorrow')]),
     ...(!me.email && me.payments.length ? [keepAccess()] : []), ...(payments ? [payments] : []), ...(me.email || me.notifications.length ? [prefs] : []));
 }

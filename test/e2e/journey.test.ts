@@ -12,7 +12,7 @@ let site = { text: '', name: '', description: '' };
 const problems: string[] = [];
 
 before(async () => {
-  w = await world({ env: { PUBLIC_ORIGIN: ORIGIN, ADMIN_SETUP_CODE: 'a-long-setup-code' }, fetchPage: async () => site });
+  w = await world({ env: { PUBLIC_ORIGIN: ORIGIN, ADMIN_SETUP_CODE: 'a-long-setup-code', REVIEW_ADS: '' }, fetchPage: async () => site });
   await w.live.start();
   await w.app.listen({ port: PORT, host: '127.0.0.1' });
   browser = await chromium.launch();
@@ -69,7 +69,8 @@ it('runs from bidding today to being shown tomorrow, in the browser', async () =
   await anna.locator('#claim [name=url]').fill('harbourbakery.com');
   await anna.getByRole('button', { name: 'Pay €150' }).click();
   await anna.getByRole('button', { name: /simulated/ }).click();
-  await anna.getByText('You’d be #1 for Tuesday 12 January.').waitFor();
+  await anna.locator('.rank', { hasText: '#1' }).waitFor();
+  await visitor.locator('#tomorrow-board .lot').first().waitFor(); // on the open front page at once, nobody approved it
   await w.worker.runOnce();
 
   // The administrator is the only one who logs in.
@@ -80,21 +81,16 @@ it('runs from bidding today to being shown tomorrow, in the browser', async () =
   await boss.getByRole('button', { name: /First time here/ }).click();
   await boss.locator('[name=code]').fill('a-long-setup-code');
   await boss.getByRole('button', { name: 'Make me the administrator' }).click();
-  const card = boss.locator('form.panel').first();
-  await card.waitFor();
-  assert.equal(await card.locator('[name=name]').inputValue(), 'Harbour Bakery', 'read from the website');
-  assert.ok(await card.getByLabel('Restaurants and food').isChecked(), 'the category was suggested');
-  await boss.screenshot({ path: `${SHOTS}admin.png` });
-  await card.getByRole('button', { name: 'Approve' }).click();
+  await boss.getByRole('cell', { name: '€150' }).waitFor();
+  await boss.getByText('Harbour Bakery, https://harbourbakery.com/').click();
+  assert.ok(await boss.getByLabel('Restaurants and food').isChecked(), 'the category came from the website');
+  await boss.screenshot({ path: `${SHOTS}admin.png`, fullPage: true });
+  await visitor.reload();
   await visitor.locator('#tomorrow-board .name', { hasText: 'Harbour Bakery' }).waitFor(); // arrives without a reload
 
   site = { text: 'Coffee', name: 'Kiln Coffee', description: 'Specialty coffee roaster with weekly deliveries and a small cafe.' };
   await enter(ben, 'kilncoffee.com', 6); // €160 is first place; six steps down is €100
-  await ben.getByText('You’d be #2 for Tuesday 12 January.').waitFor();
   await w.worker.runOnce();
-  await boss.reload();
-  await boss.locator('form.panel').first().getByRole('button', { name: 'Approve' }).click();
-  await boss.getByText('Nothing is waiting for review.').waitFor();
   await ben.goto(`${ORIGIN}/advertise`);
   await ben.getByText('First place costs €60 more right now. €60 would make you #1.').waitFor();
   assert.equal((await ben.locator('.rank').innerText()).replace(/\s+/g, ' '), '#2 of 2 for Tuesday 12 January');

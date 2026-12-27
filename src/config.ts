@@ -6,7 +6,7 @@ export type Config = ReturnType<typeof loadConfig>;
 export const MIN_INCREMENT_CENTS = 1000;
 export const OPENING_BID_CENTS = 1000;
 export const MAX_PAYMENT_CENTS = 99_999_900; // Stripe's ceiling for a single EUR charge
-export const TERMS_VERSION = '2026-12-draft-3';
+export const TERMS_VERSION = '2026-12-draft-4';
 
 /** Reads and validates configuration. Throws instead of starting in an unsafe state. */
 export function loadConfig(env: Record<string, string | undefined>) {
@@ -63,6 +63,8 @@ export function loadConfig(env: Record<string, string | undefined>) {
     publicOrigin,
     siteTimezone,
     adminSetupCode,
+    /** Off: a paid ad is published by itself. On: an administrator approves each new website first. */
+    reviewFirst: env.REVIEW_ADS === 'first',
     databaseUrl: env.DATABASE_URL ?? 'postgres://throneday:throneday@localhost:5432/throneday_dev',
     port: Number(env.PORT ?? 3000),
     host: env.HOST ?? '127.0.0.1',

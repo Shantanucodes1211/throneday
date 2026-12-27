@@ -1,4 +1,4 @@
-import { $, api, config, eur, h, when } from './common.js';
+import { $, api, config, dayName, eur, h, when } from './common.js';
 
 const main = $('main');
 const title = main.querySelector('.title');
@@ -35,17 +35,32 @@ function signIn() {
     h('div', { class: 'actions' }, h('button', { class: 'btn' }, 'Log in'), h('button', { class: 'btn quiet', type: 'button', onclick: send('/api/register') }, 'First time here: create the administrator login')), out);
   return f;
 }
+const STATUS = { held: 'Waiting for approval', applied: 'In the ranking', refund_due: 'Being returned', refund_sent: 'Being returned', refunded: 'Returned', refund_failed: 'Return failed, do it in Stripe' };
+/** One published company: correct its text, or take it down. */
+function company(b) {
+  const out = h('div');
+  const f = h('form', { class: 'narrow', onsubmit: async (ev) => {
+    ev.preventDefault();
+    try { await api(`/api/admin/businesses/${b.id}/text`, { name: f.elements.name.value, description: f.elements.description.value, categories: new FormData(f).getAll('cat') }); await load(); } catch (e) { out.replaceChildren(h('p', { class: 'msg bad', role: 'alert' }, e.message)); }
+  } },
+  h('div', { class: 'field' }, h('label', {}, 'Name', h('input', { name: 'name', minLength: 2, maxLength: 80, required: true, value: b.name }))),
+  h('div', { class: 'field' }, h('label', {}, 'Description', h('textarea', { name: 'description', rows: 2, minLength: 10, maxLength: 200, required: true }, b.description))),
+  h('fieldset', {}, h('legend', {}, 'Categories, one to three'), h('div', { class: 'cats' }, Object.entries(categories).map(([id, label]) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'cat', value: id, checked: b.categories.includes(id) }), label)))),
+  h('div', { class: 'actions' }, h('button', { class: 'btn' }, 'Save'),
+    h('button', { class: 'btn quiet', type: 'button', onclick: () => { if (confirm(`Remove ${b.name} and block its website? It leaves today's ranking at once, without a refund. A bid for tomorrow is refunded.`)) decide(b.id, 'suspend', [], 'Removed by an administrator.', out); } }, 'Remove from site')), out);
+  return h('details', { class: 'edit' }, h('summary', {}, `${b.name}, ${b.url}`), f);
+}
 async function load() {
   try {
     const d = await api('/api/admin/overview');
     main.replaceChildren(title,
-      ...(d.pending.length ? d.pending.map(card) : [h('p', { class: 'panel' }, 'Nothing is waiting for review.')]),
+      ...d.pending.map(card),
+      h('section', { class: 'panel scroll' }, h('h2', {}, 'Payments'), d.payments.length ? h('table', { class: 'data' }, h('thead', {}, h('tr', {}, ['Paid', 'Company', 'For', 'Amount', 'Status'].map((t) => h('th', {}, t)))),
+        h('tbody', {}, d.payments.map((p) => h('tr', {}, h('td', {}, when(p.confirmed_at)), h('td', {}, p.name, h('br'), h('span', { class: 'note small' }, p.url)), h('td', {}, dayName(p.day)), h('td', {}, eur(p.amount_cents)),
+          h('td', {}, STATUS[p.status], p.status === 'applied' && p.refunded_cents ? `, ${eur(p.refunded_cents)} refunded` : '', p.disputed_cents ? `, ${eur(p.disputed_cents)} disputed` : ''))))) : h('p', {}, 'No payments yet. They show up here by themselves.')),
       h('section', { class: 'panel scroll' }, h('h2', {}, 'Refunds in progress'), d.refunds.length ? h('table', { class: 'data' }, h('thead', {}, h('tr', {}, ['Business', 'Amount', 'Why', 'Status', 'Attempts', 'Last error'].map((t) => h('th', {}, t)))),
         h('tbody', {}, d.refunds.map((r) => h('tr', {}, [r.name, eur(r.amount_cents), REASON[r.refund_reason] ?? '', { refund_due: 'Queued', refund_sent: 'Sent', refund_failed: 'Failed, refund by hand' }[r.status], String(r.refund_attempts), r.refund_error ?? ''].map((t) => h('td', {}, t)))))) : h('p', {}, 'None.')),
-      h('section', { class: 'panel scroll' }, h('h2', {}, 'Approved'), d.approved.length ? h('table', { class: 'data' }, h('tbody', {}, d.approved.map((b) => {
-        const out = h('div');
-        return h('tr', {}, h('td', {}, b.name), h('td', {}, b.url), h('td', {}, b.categories.map((c) => categories[c]).join(', ')), h('td', {}, h('button', { class: 'btn quiet', onclick: () => { if (confirm(`Suspend ${b.name}? It leaves today's ranking at once, without a refund. A bid for tomorrow is refunded.`)) decide(b.id, 'suspend', [], 'Suspended by an administrator.', out); } }, 'Suspend'), out));
-      }))) : h('p', {}, 'None yet.')));
+      h('section', { class: 'panel' }, h('h2', {}, 'Companies'), ...(d.approved.length ? d.approved.map(company) : [h('p', {}, 'None yet.')])));
   } catch (e) {
     if (e.status === 401) return main.replaceChildren(title, signIn());
     if (e.status !== 404) return main.replaceChildren(title, h('p', { class: 'msg bad' }, e.message));
@@ -53,8 +68,9 @@ async function load() {
     const f = h('form', { class: 'panel narrow', onsubmit: async (ev) => {
       ev.preventDefault();
       try { await api('/api/admin/claim', { code: f.code.value }); await load(); } catch (err) { out.replaceChildren(h('p', { class: 'msg bad', role: 'alert' }, err.message)); }
-    } }, h('h2', {}, 'Set up the administrator'), h('p', {}, 'This account isn’t an administrator. If you just installed the site, enter its setup code. It works once.'),
-    h('div', { class: 'field' }, h('label', {}, 'Setup code', h('input', { name: 'code', type: 'password', autocomplete: 'off', required: true }))), h('button', { class: 'btn' }, 'Make me the administrator'), out);
+    } }, h('h2', {}, 'Set up the administrator'), h('p', {}, 'This login isn’t an administrator yet. In Render, open Environment, copy the value of ADMIN_SETUP_CODE, and paste it here.'),
+    h('div', { class: 'field' }, h('label', {}, 'Setup code', h('input', { name: 'code', type: 'password', autocomplete: 'off', required: true }))), h('button', { class: 'btn' }, 'Make me the administrator'),
+    h('p', {}, h('button', { class: 'btn quiet', type: 'button', onclick: async () => { await api('/api/logout', {}); await load(); } }, 'Use another login')), out);
     main.replaceChildren(title, f);
   }
 }
