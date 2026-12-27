@@ -3,13 +3,13 @@ import { clock, tx } from './db.ts';
 import type { Mailer } from './mail.ts';
 
 export type NoticeType =
-  | 'activated' | 'became_first' | 'outbid' | 'one_hour_left' | 'ten_minutes_left' | 'expired'
+  | 'entered' | 'became_first' | 'outbid' | 'one_hour_left' | 'ten_minutes_left' | 'live' | 'finished'
   | 'payment_confirmed' | 'refund_due' | 'refunded' | 'ad_rejected';
 
 /** bidding: optional nudges. service: optional status updates. receipt: money movements, always sent. */
 const CATEGORY: Record<NoticeType, 'bidding' | 'service' | 'receipt'> = {
   became_first: 'bidding', outbid: 'bidding', one_hour_left: 'bidding', ten_minutes_left: 'bidding',
-  activated: 'service', expired: 'service', ad_rejected: 'service',
+  entered: 'service', live: 'service', finished: 'service', ad_rejected: 'service',
   payment_confirmed: 'receipt', refund_due: 'receipt', refunded: 'receipt',
 };
 
@@ -18,6 +18,9 @@ export const eur = (cents: number) =>
 
 /** Readable time for messages. UTC, because we don't know where the reader is. */
 export const at = (d: Date) => `${new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }).format(d)} UTC`;
+
+/** "Tuesday 12 January", from a plain YYYY-MM-DD. */
+export const dayName = (day: string) => new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(`${day}T12:00:00Z`));
 
 /** Queues a notification in the caller's transaction, so it exists only if the change it reports does. */
 export async function notify(c: Tx, n: { advertiserId: string; type: NoticeType; key: string; subject: string; body: string; now: Date }) {

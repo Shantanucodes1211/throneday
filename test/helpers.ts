@@ -7,6 +7,7 @@ import type { Classifier } from '../src/matching.ts';
 
 export const HOUR = 3_600_000;
 export const DAY = 24 * HOUR;
+export const MINUTE = 60_000;
 // Each test file gets its own database, so files can run in parallel.
 const file = basename(process.argv[1] ?? 'x').split('.')[0]!.replace(/\W/g, '');
 const SERVER = process.env.TEST_DATABASE_SERVER ?? 'postgres://throneday:throneday@localhost:5432';
@@ -18,14 +19,15 @@ export async function createDatabase() {
 export const ORIGIN = 'http://localhost:3000';
 export const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/140 Safari/537.36';
 
-export async function world(opts: { ai?: Classifier | null; env?: Record<string, string> } = {}) {
+export async function world(opts: { ai?: Classifier | null; env?: Record<string, string>; start?: string } = {}) {
   await createDatabase();
   const admin = connect(DB_URL);
   await admin.query('drop schema public cascade; create schema public');
   await migrate(admin);
   await admin.end();
-  let offset = 0;
-  setClockOffset(0);
+  // Every test starts on a fixed Monday at noon in Berlin, so none depends on when it is run.
+  let offset = Date.parse(opts.start ?? '2027-01-11T11:00:00Z') - Date.now();
+  setClockOffset(offset);
 
   const mails: { to: string; subject: string; text: string }[] = [];
   const cfg = loadConfig({ DATABASE_URL: DB_URL, PUBLIC_ORIGIN: ORIGIN, RATE_LIMITS: 'off', TRUST_PROXY_HOPS: '1', ...opts.env });
@@ -61,9 +63,9 @@ export async function world(opts: { ai?: Classifier | null; env?: Record<string,
   const review = (b: { businessId: string }, decision: string, categories = ['software']) =>
     call('POST', `/api/admin/businesses/${b.businessId}/review`, boss.cookie, { decision, categories: decision === 'approve' ? categories : [], note: '' });
 
-  const bid = (b: Biz, euros: number, o: { kind?: string; target?: string; fallback?: string; key?: string } = {}) =>
+  const bid = async (b: Biz, euros: number, o: { kind?: string; target?: string; fallback?: string; key?: string; day?: string } = {}) =>
     call('POST', '/api/bids', b.cookie, {
-      businessId: b.businessId, kind: o.kind ?? 'initial', amountCents: euros * 100, target: o.target ?? 'any', fallback: o.fallback ?? 'keep',
+      businessId: b.businessId, day: o.day ?? (await board()).tomorrow.day, kind: o.kind ?? 'initial', amountCents: euros * 100, target: o.target ?? 'any', fallback: o.fallback ?? 'keep',
       acceptTerms: true, termsVersion: TERMS_VERSION, idempotencyKey: o.key ?? randomUUID(),
     });
   async function webhook(type: string, object: Record<string, unknown>, id?: string) {
@@ -83,14 +85,18 @@ export async function world(opts: { ai?: Classifier | null; env?: Record<string,
     return { paymentId: r.json.paymentId as string, outcome: w.outcome };
   }
   const board = async () => (await call('GET', '/api/live')).json;
-  const names = async () => (await board()).campaigns.map((c: any) => c.name);
+  /** Who is being shown today, and who is in the running for tomorrow. */
+  const shown = async () => (await board()).today.campaigns.map((c: any) => c.name);
+  const names = async () => (await board()).tomorrow.campaigns.map((c: any) => c.name);
   const campaign = async (b: Biz) => (await db.query('select * from campaigns where business_id = $1 order by created_at desc limit 1', [b.businessId])).rows[0];
   const payment = async (id: string) => (await db.query('select * from payments where id = $1', [id])).rows[0];
   const notices = async (b: { id: string }) => (await db.query('select type from notifications where advertiser_id = $1 order by id', [b.id])).rows.map((r) => r.type as string);
 
   return {
-    ...built, cfg, call, account, boss, business, review, bid, paid, pay, webhook, rawWebhook, board, names, campaign, payment, notices, mails,
+    ...built, cfg, call, account, boss, business, review, bid, paid, pay, webhook, rawWebhook, board, shown, names, campaign, payment, notices, mails,
     advance(ms: number) { offset += ms; setClockOffset(offset); },
+    /** Moves the clock to a moment, given in UTC. */
+    goTo(iso: string) { offset = Date.parse(iso) - Date.now(); setClockOffset(offset); },
     async close() { await app.close(); setClockOffset(0); },
   };
 }

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Throneday: 24-hour sponsored bidding</title>
-<meta name="description" content="Promote your business for 24 hours. Outbid competitors by €10 to secure the highest sponsored position.">
+<title>Throneday: bid today for tomorrow's top spot</title>
+<meta name="description" content="Bid today to promote your business all day tomorrow. Outbid competitors by €10 to take first place.">
 
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/poppins-600.woff2" as="font" type="font/woff2" crossorigin>
@@ -19,25 +19,32 @@
 <div class="wrap">
 <div class="pills" id="pills" role="group" aria-label="Filter by category"></div>
 <div class="claim">
-  <p class="switch"><a href="#leaderboard" aria-current="true">Live now</a><a href="/archive">Past campaigns</a></p>
+  <p class="switch"><a href="#today">Today</a><a href="#tomorrow" aria-current="true">Tomorrow</a><a href="/archive">Past days</a></p>
   <h1>Bid today. Compete for the top.</h1>
-  <p>Promote your business for 24 hours. Outbid competitors by €10 to secure the highest sponsored position.</p>
-  <div class="price"><span>Claim #1 for</span><span class="stepper"><button class="step" id="less" type="button" aria-label="Bid 10 euros less">−</button><output id="price" aria-live="polite">…</output><button class="step" id="extra" type="button" aria-label="Bid 10 euros more">+</button></span></div>
-  <form id="claim" action="/advertise"><input name="url" inputmode="url" autocomplete="url" aria-label="Your business website" placeholder="Your business website"><input name="euros" type="hidden"><button class="btn">Start your 24-hour bid</button></form>
-  <p class="links"><a href="#leaderboard">View live leaderboard</a></p>
-  <p class="disclosure">Sponsored positions may change when another eligible business places a higher qualifying bid.</p>
+  <p>Bid today to promote your business all day tomorrow. Outbid competitors by €10 to take first place.</p>
+  <div class="price"><span>Claim #1 tomorrow for</span><span class="stepper"><button class="step" id="less" type="button" aria-label="Bid 10 euros less">−</button><output id="price" aria-live="polite">…</output><button class="step" id="extra" type="button" aria-label="Bid 10 euros more">+</button></span></div>
+  <form id="claim" action="/advertise"><input name="url" inputmode="url" autocomplete="url" aria-label="Your business website" placeholder="Your business website"><input name="euros" type="hidden"><button class="btn">Bid for tomorrow</button></form>
+  <p class="closing-line" id="closing"></p>
+  <p class="links"><a href="#tomorrow">View live leaderboard</a></p>
+  <p class="disclosure">Sponsored positions may change until bidding closes at midnight, whenever another eligible business places a higher qualifying bid.</p>
 </div>
 <div class="columns">
-<section id="leaderboard" aria-labelledby="lb">
-  <div class="head"><h2 id="lb">Live leaderboard</h2><p class="next-bid" id="next"></p></div>
-  <p class="msg" id="ended" hidden>You just missed them. That campaign has ended.</p>
-  <ol class="board" id="board"></ol>
-  <p class="note small" id="sync">These spots are all sponsored. The bar shows how much of each 24 hours is left.</p>
+<div>
+<p class="msg" id="ended" hidden>That business isn't on today's ranking.</p>
+<section id="today" aria-labelledby="td">
+  <div class="head"><h2 id="td">Today's ranking</h2><p class="note" id="today-note"></p></div>
+  <ol class="board" id="today-board"></ol>
 </section>
+<section id="tomorrow" aria-labelledby="tm">
+  <div class="head"><h2 id="tm">Tomorrow so far</h2><p class="next-bid" id="next"></p></div>
+  <ol class="board" id="tomorrow-board"></ol>
+  <p class="note small" id="sync">Every spot in both rankings is sponsored. Tomorrow's order can change until bidding closes.</p>
+</section>
+</div>
 <div class="aside">
 <section class="search" id="find" aria-labelledby="se"><h2 id="se">Find a business</h2>
   <form id="search" role="search"><input type="search" name="q" aria-label="What do you need?" placeholder="Try: plumber" maxlength="120" required><button class="btn">Search</button></form>
-  <p class="note small">We only show businesses that fit your search. All sponsored, highest bid first.</p>
+  <p class="note small">We search today's businesses and only show ones that fit. All sponsored, highest bid first.</p>
   <div id="results" aria-live="polite"></div></section>
 <section aria-labelledby="ac"><div class="head"><h2 id="ac">Recent bidding</h2><a class="small" href="/archive">See all</a></div><ol class="activity" id="activity"></ol></section>
 </div>

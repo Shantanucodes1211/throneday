@@ -12,6 +12,10 @@ The server refuses to start with `PAYMENTS_MODE=stripe_live` until the first fou
 6. **Tax and invoices.** VAT and invoices are not handled.
 7. **Privacy notice and legal notice.** Neither page exists. If `AI_MATCHING` is on, website text and unmatched searches go to Anthropic; say so.
 
+## Every evening
+
+New ads must be approved in `/admin` before midnight, or their bids are refunded. Expect most bids shortly before closing. Refunds cost you: Stripe may keep its fee on the original payment.
+
 ## Missing features
 
 - Password reset. A locked-out advertiser needs help by hand.

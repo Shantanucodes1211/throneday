@@ -3,19 +3,24 @@ import { tx } from './db.ts';
 import type { Config } from './config.ts';
 import type { PaymentProvider } from './provider.ts';
 import type { Mailer } from './mail.ts';
-import { lockAuction, sendReminders } from './auction.ts';
-import { closeStaleCheckouts, processRefunds } from './payments.ts';
+import { announceDays, lockAuction, sendReminders } from './auction.ts';
+import { closeStaleCheckouts, processRefunds, refundUnapproved } from './payments.ts';
 import { deliverEmails } from './notifications.ts';
 import { classifyPending, type Classifier } from './matching.ts';
 import { forgetVisitors } from './traffic.ts';
 
 /**
- * Background work. Nothing here decides who may advertise: reads filter on expiry themselves, so if this
+ * Background work. Nothing here decides who may advertise: reads compare each day's start and end with the clock, so if this
  * stops, the ranking stays right and only reminders, refunds and email wait. Safe on several instances.
  */
 export function createWorker(d: { db: Db; cfg: Config; provider: PaymentProvider; mailer: Mailer; ai: Classifier | null; fetchText?: (url: string) => Promise<string> }) {
   const jobs: [string, () => Promise<unknown>][] = [
-    ['auction', () => tx(d.db, async (c) => sendReminders(c, await lockAuction(c)))],
+    ['auction', () => tx(d.db, async (c) => {
+      const now = await lockAuction(c);
+      await refundUnapproved(c, now);
+      await announceDays(c, now);
+      await sendReminders(c, now);
+    })],
     ['stale checkouts', () => closeStaleCheckouts(d.db, d.provider)],
     ['refunds', () => processRefunds(d.db, d.provider)],
     ['email', () => deliverEmails(d.db, d.mailer, d.cfg.publicOrigin)],

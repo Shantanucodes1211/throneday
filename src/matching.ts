@@ -83,9 +83,9 @@ export async function searchBusinesses(db: Queryable, ai: Classifier | null, q: 
   const categories = await queryCategories(q, ai);
   const words = tokens(q).filter((w) => w.length > 2);
   const { rows } = await db.query(
-    `select c.id, b.name, b.url, b.description, b.categories, c.eligible_cents, c.expires_at
+    `select c.id, b.name, b.url, b.description, b.categories, c.eligible_cents, c.ends_at
        from campaigns c join businesses b on b.id = c.business_id
-      where c.status = 'active' and c.expires_at > $1
+      where c.status = 'entered' and c.starts_at <= $1 and c.ends_at > $1
       order by c.eligible_cents desc, c.eligible_reached_at, c.id`, [now]);
   const results = rows.filter((r) => {
     const name = tokens(r.name);

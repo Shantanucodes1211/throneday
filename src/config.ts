@@ -6,7 +6,7 @@ export type Config = ReturnType<typeof loadConfig>;
 export const MIN_INCREMENT_CENTS = 1000;
 export const OPENING_BID_CENTS = 1000;
 export const MAX_PAYMENT_CENTS = 99_999_900; // Stripe's ceiling for a single EUR charge
-export const TERMS_VERSION = '2026-12-draft-1';
+export const TERMS_VERSION = '2026-12-draft-2';
 
 /** Reads and validates configuration. Throws instead of starting in an unsafe state. */
 export function loadConfig(env: Record<string, string | undefined>) {

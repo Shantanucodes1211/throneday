@@ -10,7 +10,7 @@ import { UserError, notFound } from './errors.ts';
 import * as auth from './auth.ts';
 import { sandboxProvider, stripeProvider, type PaymentProvider, type SandboxProvider } from './provider.ts';
 import { cancelHeldCampaign, createBid, handleWebhook, reviewAd } from './payments.ts';
-import { amountToFirst, minimumWinningBid, ranking } from './auction.ts';
+import { amountToFirst, days, minimumWinningBid, openRanking, shownRanking, wouldLead } from './auction.ts';
 import { archive, liveSnapshot, publicConfig, publicStats, recentActivity } from './public.ts';
 import { recordClick, recordPageview, type Placement } from './traffic.ts';
 import { createClassifier, searchBusinesses, type Classifier } from './matching.ts';
@@ -34,7 +34,7 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   const provider: PaymentProvider = override.provider ?? sandbox ?? stripeProvider(cfg);
   const mailer = override.mailer ?? createMailer(cfg.smtpUrl, cfg.mailFrom);
   const ai = override.ai !== undefined ? override.ai : createClassifier(cfg);
-  const live = createLive(db, cfg.databaseUrl, cfg.paymentsMode);
+  const live = createLive(db, cfg.databaseUrl, cfg.paymentsMode, cfg.siteTimezone);
   const worker = createWorker({ db, cfg, provider, mailer, ai, fetchText: override.fetchText });
 
   const app = Fastify({
@@ -91,21 +91,21 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   app.get('/healthz', async () => ({ ok: true }));
   app.get('/readyz', async () => { await db.query('select 1 from auction_state'); return { ok: true }; });
   app.get('/api/config', async () => ({ ...publicConfig(cfg), categories: Object.fromEntries(CATEGORY_IDS.map((id) => [id, TAXONOMY[id]!.label])) }));
-  app.get('/api/live', async () => liveSnapshot(db, cfg.paymentsMode));
+  app.get('/api/live', async () => liveSnapshot(db, cfg.paymentsMode, cfg.siteTimezone));
   app.get('/api/live/stream', async (req, reply) => {
     if (!(await live.add(reply.raw, req.ip, securityHeaders))) throw new UserError(503, 'streams_full', 'Live updates are busy.');
     return reply.hijack();
   });
   app.get('/api/stats', async () => publicStats(db, cfg));
   app.get('/api/activity', async () => ({ events: await recentActivity(db, 20) }));
-  app.get('/api/archive', { schema: { querystring: { type: 'object', properties: { before: { type: 'string', pattern: '^\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z_[0-9a-f-]{36}$' } } } } },
+  app.get('/api/archive', { schema: { querystring: { type: 'object', properties: { before: { type: 'string', format: 'date' } } } } },
     async (req) => archive(db, (req.query as { before?: string }).before ?? null));
   app.get('/api/search', { ...limit(60), schema: { querystring: { type: 'object', required: ['q'], properties: { q: str(1, 120) } } } }, async (req) => {
     const now = await clock(db);
     const { categories, results } = await searchBusinesses(db, ai, (req.query as { q: string }).q, now);
     return {
       serverTime: now, categories,
-      results: results.map((r) => ({ id: r.id, name: r.name, host: new URL(r.url).hostname.replace(/^www\./, ''), description: r.description, categories: r.categories, bidCents: r.eligible_cents, expiresAt: r.expires_at, sponsored: true })),
+      results: results.map((r) => ({ id: r.id, name: r.name, host: new URL(r.url).hostname.replace(/^www\./, ''), description: r.description, categories: r.categories, bidCents: r.eligible_cents, sponsored: true })),
     };
   });
   app.post('/api/pageview', { ...limit(120), schema: body({}) }, async (req, reply) => {
@@ -118,7 +118,7 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
       ip: req.ip, ua: req.headers['user-agent'], viewerId: req.user?.id,
       prefetch: /prefetch|preview/i.test(`${req.headers['sec-purpose'] ?? ''}${req.headers.purpose ?? ''}`),
     });
-    return reply.header('cache-control', 'no-store').redirect(url ?? '/?ended=1#leaderboard', 302);
+    return reply.header('cache-control', 'no-store').redirect(url ?? '/?ended=1', 302);
   });
 
   // --- Accounts ---
@@ -156,24 +156,30 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   app.get('/api/me', { preHandler: requireUser }, async (req) => {
     const u = req.user!;
     const now = await clock(db);
-    const rows = await ranking(db, now);
+    const { today, tomorrow } = await days(db, now, cfg.siteTimezone);
+    const [shown, open] = await Promise.all([shownRanking(db, now), openRanking(db, now)]);
     const businesses = (await db.query('select id, name, url, description, ad_status, categories, review_note from businesses where advertiser_id = $1 order by created_at', [u.id])).rows;
-    const campaigns = (await db.query(
-      `select c.id, c.business_id, c.status, c.end_reason, c.activated_at, c.expires_at, c.initial_bid_cents, c.additional_cents, c.eligible_cents, c.best_position,
+    const bids = (await db.query(
+      `select c.id, c.business_id, c.day, c.status, c.starts_at, c.ends_at, c.initial_bid_cents, c.additional_cents, c.eligible_cents,
+              (select sum(p.amount_cents)::bigint from payments p where p.campaign_id = c.id and p.status = 'held') as held_cents,
               (select count(*) from clicks k where k.campaign_id = c.id and k.valid) as valid_clicks
-         from campaigns c join businesses b on b.id = c.business_id where b.advertiser_id = $1 and c.status not in ('pending_payment','cancelled') order by c.created_at desc limit 50`, [u.id])).rows;
+         from campaigns c join businesses b on b.id = c.business_id where b.advertiser_id = $1 and c.status not in ('pending_payment','cancelled') order by c.day desc, c.created_at desc limit 60`, [u.id])).rows;
     const payments = (await db.query(
-      `select id, campaign_id, kind, amount_cents, status, target, fallback, refund_reason, refunded_cents, disputed_cents, confirmed_at, created_at
-         from payments where advertiser_id = $1 and status not in ('created','abandoned') order by created_at desc limit 50`, [u.id])).rows;
+      `select p.id, p.campaign_id, c.day, p.kind, p.amount_cents, p.status, p.refunded_cents, p.disputed_cents, p.confirmed_at
+         from payments p join campaigns c on c.id = p.campaign_id where p.advertiser_id = $1 and p.status not in ('created','abandoned') order by p.created_at desc limit 50`, [u.id])).rows;
     const notifications = (await db.query('select id, type, subject, body, created_at from notifications where advertiser_id = $1 order by id desc limit 30', [u.id])).rows;
     return {
       serverTime: now, email: u.email, emailVerified: Boolean(u.email_verified_at), isAdmin: u.is_admin,
       preferences: { bidding: u.notify_bidding, service: u.notify_service },
-      minimumWinningCents: minimumWinningBid(rows), leadingBidCents: rows[0]?.eligible_cents ?? null,
-      businesses,
-      campaigns: campaigns.map((c) => {
-        const r = rows.find((x) => x.id === c.id);
-        return { ...c, status: c.status === 'active' && !r ? 'expired' : c.status, position: r?.position ?? null, toFirstCents: r ? amountToFirst(rows, c.id) : null };
+      today, tomorrow, minimumWinningCents: minimumWinningBid(open), bidders: open.length, businesses,
+      bids: bids.map((b) => {
+        const when = b.starts_at > now ? 'tomorrow' : b.ends_at > now ? 'today' : 'past';
+        const rows = when === 'tomorrow' ? open : when === 'today' ? shown : [];
+        // While the ad is being checked, show the rank it would get if approved now.
+        const waiting = b.status === 'awaiting_approval';
+        const lead = waiting && wouldLead(rows, b.id, b.held_cents);
+        const position = waiting ? (lead ? 1 : 1 + rows.filter((r, i) => i === 0 || r.eligible_cents >= b.held_cents).length) : rows.find((r) => r.id === b.id)?.position ?? null;
+        return { ...b, when, position, toFirstCents: when === 'tomorrow' && !waiting && position ? amountToFirst(rows, b.id) : null };
       }),
       payments, notifications,
     };
@@ -195,11 +201,11 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   app.post('/api/bids', {
     ...limit(20), preHandler: requireUser,
     schema: body({
-      businessId: uuid, kind: { enum: ['initial', 'topup'] }, amountCents: { type: 'integer' }, target: { enum: ['first', 'any'] },
+      businessId: uuid, day: { type: 'string', format: 'date' }, kind: { enum: ['initial', 'topup'] }, amountCents: { type: 'integer' }, target: { enum: ['first', 'any'] },
       fallback: { enum: ['keep', 'refund'] }, acceptTerms: { const: true }, termsVersion: str(1, 40), idempotencyKey: str(8, 100),
     }),
-  }, async (req) => createBid(db, provider, req.user!.id, req.body as any));
-  app.post('/api/campaigns/:id/cancel', { preHandler: requireUser, schema: { params: idParam, ...body({}) } }, async (req) => {
+  }, async (req) => createBid(db, provider, cfg.siteTimezone, req.user!.id, req.body as any));
+  app.post('/api/bids/:id/cancel', { preHandler: requireUser, schema: { params: idParam, ...body({}) } }, async (req) => {
     await cancelHeldCampaign(db, req.user!.id, (req.params as { id: string }).id);
     return { ok: true };
   });
@@ -246,7 +252,7 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
       if (r.statusCode !== 200) throw new Error(`webhook answered ${r.statusCode}`);
     };
     const open = async (req: FastifyRequest, session: string) => {
-      const p = (await db.query('select id, kind, amount_cents, status from payments where checkout_session_id = $1 and advertiser_id = $2', [session, req.user!.id])).rows[0];
+      const p = (await db.query('select p.id, p.kind, p.amount_cents, p.status, c.day from payments p join campaigns c on c.id = p.campaign_id where p.checkout_session_id = $1 and p.advertiser_id = $2', [session, req.user!.id])).rows[0];
       if (!p) throw notFound('Checkout');
       return { ...p, open: p.status === 'created' && !sandbox.isExpired(session) };
     };

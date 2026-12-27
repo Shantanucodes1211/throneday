@@ -23,7 +23,7 @@ export function stripeProvider(cfg: Config, options: Stripe.StripeConfig = {}): 
       const metadata = { payment_id: r.paymentId };
       const s = await stripe.checkout.sessions.create({
         mode: 'payment',
-        // Cards confirm immediately. Delayed methods (SEPA debit) could settle days after the 24 hours are over.
+        // Cards confirm immediately. Delayed methods (SEPA debit) could settle long after bidding has closed.
         allowed_payment_method_types: ['card'],
         line_items: [{ quantity: 1, price_data: { currency: 'eur', unit_amount: r.amountCents, product_data: { name: r.description } } }],
         metadata,

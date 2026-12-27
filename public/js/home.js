@@ -1,4 +1,4 @@
-import { $, ago, api, config, countdown, drain, eur, h, num, onLive, showToday, when } from './common.js';
+import { $, ago, api, config, city, countdown, dayName, eur, h, num, onLive, showToday, when } from './common.js';
 
 let live;
 const labels = (await config().catch(() => ({ categories: {} }))).categories;
@@ -8,27 +8,28 @@ const go = (id, from) => ({ href: `/go/${id}?from=${from}`, rel: 'sponsored noop
 
 const hue = (name) => [...name].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 360, 7);
 
-function row(c, s) {
+function row(c, open) {
   const li = h('li', { class: `lot r${c.position}` },
-    c.position === 1 && h('a', { class: 'take', href: `/advertise?euros=${s.minimumWinningCents / 100}` }, `Claim this rank for ${eur(s.minimumWinningCents)}`),
+    open && c.position === 1 && h('a', { class: 'take', href: `/advertise?euros=${live.tomorrow.minimumWinningCents / 100}` }, `Claim this rank for ${eur(live.tomorrow.minimumWinningCents)}`),
     h('span', { class: 'pos', 'aria-label': `Position ${c.position}` }, `#${c.position}`),
     h('span', { class: 'tile', 'aria-hidden': 'true' }, [...c.name][0].toUpperCase()),
-    h('div', { class: 'info' }, h('div', { class: 'name' }, h('a', go(c.id, 'leaderboard'), c.name)), h('p', { class: 'about', title: c.description }, c.description),
-      h('p', { class: 'meta' }, h('b', {}, labels[c.categories[0]] ?? ''), h('span', {}, c.host), h('span', {}, `${num(c.validClicks)} ${c.validClicks === 1 ? 'click' : 'clicks'}`), h('span', {}, c.toFirstCents ? `${eur(c.toFirstCents)} more takes first` : 'Leading'))),
-    h('div', { class: 'side time' }, h('div', { class: 'amount' }, eur(c.bidCents)), countdown(c.expiresAt), h('small', {}, `Ends ${when(c.expiresAt, true)}`)),
-    h('span', { class: 'drain' }));
+    h('div', { class: 'info' }, h('div', { class: 'name' }, open ? c.name : h('a', go(c.id, 'leaderboard'), c.name)), h('p', { class: 'about', title: c.description }, c.description),
+      h('p', { class: 'meta' }, h('b', {}, labels[c.categories[0]] ?? ''), h('span', {}, c.host), !open && h('span', {}, `${num(c.validClicks)} ${c.validClicks === 1 ? 'click' : 'clicks'}`))),
+    h('div', { class: 'side' }, h('div', { class: 'amount' }, eur(c.bidCents)), open && h('small', {}, c.toFirstCents ? `${eur(c.toFirstCents)} more takes first` : 'Leading for now')));
   li.querySelector('.tile').style.setProperty('--hue', hue(c.name));
-  drain(li, c.expiresAt);
   return li;
 }
 
 let category = null;
 function board() {
-  const rows = live.campaigns.filter((c) => !category || c.categories.includes(category));
-  $('board').replaceChildren(...(rows.length ? rows.map((c) => row(c, live))
-    : [h('li', { class: 'empty' }, live.campaigns.length
-      ? [h('h3', {}, `Nobody in ${labels[category]} is bidding right now`), h('p', {}, h('a', { href: '/advertise' }, 'Be the first one in'))]
-      : [h('h3', {}, 'Nobody is bidding right now'), h('p', {}, `${eur(live.minimumWinningCents)} gets you first place.`)])]));
+  const fits = (c) => !category || c.categories.includes(category);
+  const fill = (id, list, open, none) => {
+    const rows = list.filter(fits);
+    $(id).replaceChildren(...(rows.length ? rows.map((c) => row(c, open))
+      : [h('li', { class: 'empty' }, ...(list.length ? [h('h3', {}, `Nobody in ${labels[category]} here`), open && h('p', {}, h('a', { href: '/advertise' }, 'Be the first one in'))].filter(Boolean) : none))]));
+  };
+  fill('today-board', live.today.campaigns, false, [h('h3', {}, 'Nobody booked today'), h('p', {}, 'The next ranking goes up at midnight.')]);
+  fill('tomorrow-board', live.tomorrow.campaigns, true, [h('h3', {}, 'No bids for tomorrow yet'), h('p', {}, `${eur(live.tomorrow.minimumWinningCents)} puts you in first place.`)]);
 }
 const pill = (id, label) => h('button', { type: 'button', 'aria-pressed': String(category === id), onclick: () => { category = id; pills(); if (live) board(); } }, label);
 const pills = () => {
@@ -42,7 +43,7 @@ pills();
 let extra = 0;
 function price() {
   if (!live) return;
-  const cents = live.minimumWinningCents + extra;
+  const cents = live.tomorrow.minimumWinningCents + extra;
   $('price').textContent = eur(cents);
   $('less').disabled = extra === 0;
   $('claim').euros.value = String(cents / 100);
@@ -59,27 +60,30 @@ onLive((s) => {
   shown = key;
   live = s;
   price();
-  $('next').replaceChildren(s.campaigns.length ? 'Next winning bid: ' : 'Opening bid: ', h('strong', {}, eur(s.minimumWinningCents)));
+  $('today-note').textContent = `${dayName(s.today.day)}, final`;
+  $('next').replaceChildren(`${dayName(s.tomorrow.day)}. First place costs `, h('strong', {}, eur(s.tomorrow.minimumWinningCents)));
+  $('closing').replaceChildren('Bidding closes in ', countdown(s.tomorrow.closesAt), h('small', {}, `${when(s.tomorrow.closesAt)}, midnight in ${city(s.timezone)}`));
   board();
   clearTimeout(refreshing);
   refreshing = setTimeout(figures, 300);
 });
 
 const table = (caption, rows) => h('table', {}, h('caption', {}, caption), h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('th', { scope: 'row' }, k), h('td', {}, v)))));
+const short = (day) => dayName(day).split(' ')[0];
 const said = {
-  activated: (e) => `came in with ${eur(e.bidCents)}`, contribution: (e) => `added ${eur(e.amountCents)} and is now at ${eur(e.bidCents)}`,
-  became_first: (e) => `took first place with ${eur(e.bidCents)}`, outbid: () => 'got outbid', expired: (e) => `finished on ${eur(e.bidCents)}`,
-  adjusted: (e) => `is at ${eur(e.bidCents)} after a payment change`, withdrawn: () => 'left the auction',
+  entered: (e) => `bid ${eur(e.bidCents)} for ${short(e.day)}`, activated: (e) => `came in with ${eur(e.bidCents)}`, contribution: (e) => `added ${eur(e.amountCents)} and is at ${eur(e.bidCents)} for ${short(e.day)}`,
+  became_first: (e) => `took first place for ${short(e.day)} with ${eur(e.bidCents)}`, outbid: (e) => `got outbid for ${short(e.day)}`, won_day: (e) => `won ${short(e.day)} with ${eur(e.bidCents)}`, expired: (e) => `finished on ${eur(e.bidCents)}`,
+  adjusted: (e) => `is at ${eur(e.bidCents)} after a payment change`, withdrawn: () => 'left the ranking',
 };
 async function figures() {
   try {
     const [s, a] = await Promise.all([api('/api/stats'), api('/api/activity')]);
     $('figures').replaceChildren(
-      table('Bidding now', [['Businesses bidding', num(live?.activeAdvertisers ?? 0)], ['Highest bid', live?.highestBidCents ? eur(live.highestBidCents) : 'None'], ['Next winning bid', live ? eur(live.minimumWinningCents) : '']]),
+      table('Bidding', [['Businesses shown today', num(live?.today.campaigns.length ?? 0)], ['Bidding for tomorrow', num(live?.tomorrow.campaigns.length ?? 0)], ['Highest bid for tomorrow', live?.tomorrow.highestBidCents ? eur(live.tomorrow.highestBidCents) : 'None'], ['Next winning bid', live ? eur(live.tomorrow.minimumWinningCents) : '']]),
       table('People who visited', [['Today', num(s.visitors.today)], ['Yesterday', num(s.visitors.yesterday)], ['Last 7 days', num(s.visitors.last7Days)], ['Last 30 days', num(s.visitors.last30Days)]]),
       table(s.mode === 'stripe_live' ? 'Since launch' : 'Since launch (test money)', [['Paid by advertisers', eur(s.lifetime.confirmedCents)], ['Refunded or charged back', eur(s.lifetime.reversedCents)], ['Clicks sent to advertisers', num(s.lifetime.validClicks)]]));
     showToday(s.visitors.today);
-    $('figures-note').textContent = `We count each person once a day and don't use cookies. Someone who comes back tomorrow counts again in the longer totals. Our day starts at midnight in ${s.timezone.split('/').pop().replace('_', ' ')}.${s.visitors.measuredSince ? ` Counting since ${new Date(`${s.visitors.measuredSince}T12:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}.` : ''}`;
+    $('figures-note').textContent = `We count each person once a day and don't use cookies. Someone who comes back tomorrow counts again in the longer totals. Our day starts at midnight in ${city(s.timezone)}.${s.visitors.measuredSince ? ` Counting since ${new Date(`${s.visitors.measuredSince}T12:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}.` : ''}`;
     $('activity').replaceChildren(...(a.events.length ? a.events.slice(0, 7).map((e) => h('li', {}, h('span', {}, h('strong', {}, e.name), ' ', said[e.type](e)), h('time', { datetime: e.at, title: when(e.at, true) }, ago(e.at))))
       : [h('li', {}, 'No bids yet. Yours could be the first.')]));
   } catch { $('figures-note').textContent = 'The numbers didn’t load. We’ll try again in a minute.'; }

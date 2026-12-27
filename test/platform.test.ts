@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { DAY, HOUR, UA, world, type World } from './helpers.ts';
+import { DAY, UA, world, type World } from './helpers.ts';
 import { loadConfig, TERMS_VERSION } from '../src/config.ts';
 import { htmlToText, fetchPageText, isPublicAddress, parseWebsite } from '../src/sitefetch.ts';
 import { topCategories } from '../src/taxonomy.ts';
@@ -34,7 +34,7 @@ describe('advertiser isolation', () => {
   });
   it('requires accepted, current terms', async () => {
     const a = await w.business('Alpha');
-    const base = { businessId: a.businessId, kind: 'initial', amountCents: 5000, target: 'any', fallback: 'keep', idempotencyKey: 'k'.repeat(12) };
+    const base = { businessId: a.businessId, day: '2027-01-12', kind: 'initial', amountCents: 5000, target: 'any', fallback: 'keep', idempotencyKey: 'k'.repeat(12) };
     assert.equal((await w.call('POST', '/api/bids', a.cookie, { ...base, acceptTerms: false, termsVersion: TERMS_VERSION })).status, 400);
     assert.equal((await w.call('POST', '/api/bids', a.cookie, { ...base, acceptTerms: true, termsVersion: 'old' })).json.error, 'terms_changed');
   });
@@ -49,8 +49,12 @@ describe('advertiser isolation', () => {
   it('suspending removes the ad from ranking and search immediately', async () => {
     const a = await w.business('Alpha'), b = await w.business('Beta');
     await w.pay(a, 90); await w.pay(b, 50);
+    w.goTo('2027-01-12T09:00:00Z');
+    await w.pay(a, 30);
     await w.review(a, 'suspend');
-    assert.deepEqual(await w.names(), ['Beta']);
+    assert.deepEqual([await w.shown(), await w.names()], [['Beta'], []]);
+    const paid = (await w.db.query('select status, amount_cents from payments where advertiser_id = $1 order by amount_cents', [a.id])).rows;
+    assert.deepEqual(paid.map((p) => [p.amount_cents, p.status]), [[3000, 'refund_due'], [9000, 'applied']], 'tomorrow is refunded, today is not');
     assert.equal((await w.bid(a, 90)).json.error, 'ad_not_eligible');
   });
 });
@@ -60,6 +64,8 @@ describe('search', () => {
     const plumbS = await w.business('Pipeworks', { categories: ['home'] }), plumbL = await w.business('Drainpro', { categories: ['home'] });
     const rich = await w.business('Megabank', { categories: ['finance'], description: 'plumber plumber plumber boiler repair leak' });
     await w.pay(plumbS, 20); await w.pay(plumbL, 40); await w.pay(rich, 5000);
+    assert.deepEqual((await w.call('GET', '/api/search?q=plumber')).json.results, [], 'tomorrow\'s bids are not ads yet');
+    w.goTo('2027-01-12T09:00:00Z');
     const find = async (q: string) => (await w.call('GET', `/api/search?q=${encodeURIComponent(q)}`)).json.results.map((r: any) => r.name);
     assert.deepEqual(await find('emergency plumber'), ['Drainpro', 'Pipeworks']);
     assert.deepEqual(await find('megabank'), ['Megabank']);
@@ -106,14 +112,9 @@ describe('traffic', () => {
     assert.equal((await visitors()).last30Days, 3);
   });
   it('starts a new day at midnight in the site timezone, not UTC', async () => {
-    const now = new Date((await w.board()).serverTime);
-    const next = new Date(now); next.setUTCHours(22, 30, 0, 0); if (next <= now) next.setUTCDate(next.getUTCDate() + 1);
-    // 22:30 UTC is before midnight in Berlin in winter and after it in summer; compare with Intl either way.
-    w.advance(next.getTime() - now.getTime()); await view('1.1.1.1');
-    w.advance(HOUR); await view('1.1.1.1');
-    const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' });
-    const want = [...new Set([fmt.format(next), fmt.format(new Date(next.getTime() + HOUR))])];
-    assert.deepEqual((await w.db.query('select day from daily_traffic order by day')).rows.map((r) => r.day), want);
+    w.goTo('2027-01-11T22:59:00Z'); await view('1.1.1.1');
+    w.goTo('2027-01-11T23:01:00Z'); await view('1.1.1.1');
+    assert.deepEqual((await w.db.query('select day from daily_traffic order by day')).rows.map((r) => r.day), ['2027-01-11', '2027-01-12']);
   });
   it('a spoofed forwarding header does not invent visitors', async () => {
     for (let i = 0; i < 5; i++) await view(`9.9.9.${i}, 1.1.1.1`);
@@ -122,6 +123,8 @@ describe('traffic', () => {
   it('counts only real, first clicks', async () => {
     const a = await w.business('Alpha');
     await w.pay(a, 50);
+    assert.match(String((await w.call('GET', `/go/${(await w.campaign(a)).id}`)).headers.location), /ended=1/, 'no clicks before the day starts');
+    w.goTo('2027-01-12T09:00:00Z');
     const go = `/go/${(await w.campaign(a)).id}?from=hero`;
     const click = (cookie = '', h: Record<string, string> = {}) => w.call('GET', go, cookie, undefined, h);
     assert.equal((await click()).headers.location, 'https://alpha.com/');
@@ -136,7 +139,7 @@ describe('traffic', () => {
 });
 
 describe('live stream', () => {
-  it('pushes payments at once and an expiry on time, with server time in every message', async () => {
+  it('pushes payments at once and the new day at midnight, with server time in every message', async () => {
     const a = await w.business('Alpha');
     await w.live.start();
     await w.app.listen({ port: 0, host: '127.0.0.1' });
@@ -149,17 +152,15 @@ describe('live stream', () => {
     });
     req.on('error', () => {});
     const until = async (f: (s: any) => boolean) => { for (let i = 0; i < 100; i++) { if (seen.length && f(seen.at(-1))) return; await new Promise((r) => setTimeout(r, 50)); } assert.fail(JSON.stringify(seen.at(-1))); };
-    await until((s) => s.campaigns.length === 0);
+    await until((s) => s.tomorrow.campaigns.length === 0);
     await w.pay(a, 50);
-    await until((s) => s.campaigns[0]?.name === 'Alpha');
-    const c = await w.campaign(a);
-    const last = new Date((await w.board()).serverTime).getTime();
-    w.advance(c.expires_at.getTime() - last - 1500);
+    await until((s) => s.tomorrow.campaigns[0]?.name === 'Alpha');
+    w.goTo('2027-01-11T22:59:58.500Z');
     await w.db.query(`select pg_notify('auction','')`);
-    await until((s) => s.campaigns.length === 1 && c.expires_at - +new Date(s.serverTime) < 2000);
-    await until((s) => s.campaigns.length === 0);
-    const at = +new Date(seen.at(-1).serverTime) - c.expires_at;
-    assert.ok(at >= 0 && at < 500, `pushed ${at} ms after expiry`);
+    await until((s) => s.serverTime > '2027-01-11T22:59:58');
+    await until((s) => s.today.campaigns[0]?.name === 'Alpha');
+    const at = Date.parse(seen.at(-1).serverTime) - Date.parse('2027-01-11T23:00:00Z');
+    assert.ok(at >= 0 && at < 500, `pushed ${at} ms after midnight`);
     req.destroy();
   });
 });

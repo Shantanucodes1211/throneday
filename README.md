@@ -1,6 +1,6 @@
 # Throneday
 
-A 24-hour sponsored bidding marketplace. Node 22 and TypeScript (no build step), PostgreSQL 16, Stripe Checkout, plain HTML, CSS and JavaScript.
+Companies bid today for their rank on tomorrow's sponsored front page. Highest total wins. Node 22 and TypeScript (no build step), PostgreSQL 16, Stripe Checkout, plain HTML, CSS and JavaScript.
 
 Payments run in a sandbox by default: no card, no real money. Live payments are locked. See [docs/PRODUCTION.md](docs/PRODUCTION.md).
 
@@ -38,26 +38,35 @@ npm run test:e2e
 
 Tests need PostgreSQL and a role that may create databases (`TEST_DATABASE_SERVER`, default `postgres://throneday:throneday@localhost:5432`). They only ever wipe databases named `throneday_*_test`. The browser test needs Playwright with Chromium.
 
+## How a day works
+
+1. All day Monday, companies bid and pay for Tuesday and see their rank so far.
+2. At midnight in `SITE_TIMEZONE` (default Berlin), bidding for Tuesday closes and the ranking is final.
+3. All day Tuesday that ranking is on the front page, while bidding for Wednesday is open.
+4. At the next midnight Wednesday takes over and Tuesday moves to the archive.
+
 ## The rules, and where they live
 
 | Rule | Where |
 | --- | --- |
-| A campaign lasts exactly 24 hours. Top-ups never move the end. | database constraint `exactly_24_hours`; `src/auction.ts` |
-| Time comes from the database clock, read after taking the auction lock. | `clock()` in `src/db.ts` |
-| Expired campaigns are excluded by every read, even if background jobs stop. | `ranking()` in `src/auction.ts` |
-| Overtaking an active leader takes EUR 10 more. Ties rank by who got there first. | `rerank()` in `src/auction.ts` |
-| One leader at a time: a single row holds it, and locking that row serialises all changes. | `auction_state` table |
+| Each bid belongs to one day, with its start and end stored. Days run midnight to midnight, so 23 or 25 hours when the clocks change. | `days()` in `src/auction.ts` |
+| What is open or shown is decided by comparing those times with the clock. No background job is involved. | `openRanking()`, `shownRanking()` in `src/auction.ts` |
+| Time comes from the database, read after taking the auction lock. | `lockAuction()` in `src/auction.ts` |
+| Taking first place costs EUR 10 more than the leader's total. Ties rank by who got there first. | `rerank()` in `src/auction.ts` |
 | Paid bids are checked again at confirmation, then applied or refunded. | `onPaid()` and `deliver()` in `src/payments.ts` |
-| Each provider event takes effect once, in the same transaction that records it. | `handleWebhook()` |
-| Bid totals are always recomputed from payments. | `recompute()` in `src/auction.ts` |
+| Each provider event takes effect once, in the same transaction that records it. | `handleWebhook()` in `src/payments.ts` |
+| Totals are always recomputed from payments. | `recompute()` in `src/auction.ts` |
 | Relevance decides who appears in search. Bids only decide the order. | `src/matching.ts` |
 
-Choices the brief left open:
+Details worth knowing:
 
-- The smallest opening bid is EUR 10.
+- The smallest bid is EUR 10. Raising a bid charges only the difference.
+- Being outbid means a lower rank, not a refund.
 - An amount above the leader but less than EUR 10 above is refused, because it could not take first place. If a race still produces one, the leader keeps first place until someone reaches EUR 10 more.
-- If the leader's own money is refunded or charged back, the highest remaining bid leads, without the EUR 10 rule.
-- The 24 hours start at payment or approval, whichever comes later, so waiting for review costs no time.
-- A top-up confirmed after the campaign ended is always refunded.
-- Suspending an advertiser ends the campaign without an automatic refund.
-- Weekly and monthly visitors are sums of daily visitors. Visitor ids change daily, so repeat visitors across days cannot be recognised.
+- A payment confirmed after closing is refunded. It never moves to another day.
+- An ad must be approved once. A bid whose ad is not approved by midnight is refunded.
+- A final ranking takes no more bids, but refunds, chargebacks and suspensions still remove money or businesses from it.
+- Suspending an advertiser refunds the bid for tomorrow, but not the day being shown.
+- The day in a bid request must be the day open for bidding, so a form left open past midnight cannot buy the wrong day.
+- Changing `SITE_TIMEZONE` while bids are open would move the day boundaries under them. Change it only with no open bids.
+- Weekly and monthly visitors are sums of daily visitors.

@@ -33,13 +33,13 @@ export async function forgetVisitors(db: Db, tz: string) {
 
 export type Placement = 'leaderboard' | 'hero' | 'search';
 
-/** Records an outbound click and returns where to send the visitor, or null if the campaign is over. */
+/** Records an outbound click and returns where to send the visitor, or null if the business is not being shown today. */
 export async function recordClick(db: Db, tz: string, r: { campaignId: string; placement: Placement; ip: string; ua?: string; prefetch: boolean; viewerId?: string }) {
   return tx(db, async (c) => {
     const now = await clock(c);
     const row = (await c.query(
       `select b.url, b.advertiser_id from campaigns c join businesses b on b.id = c.business_id
-        where c.id = $1 and c.status = 'active' and c.expires_at > $2`, [r.campaignId, now])).rows[0];
+        where c.id = $1 and c.status = 'entered' and c.starts_at <= $2 and c.ends_at > $2`, [r.campaignId, now])).rows[0];
     if (!row) return null;
     if (r.prefetch) return row.url as string;
     const { visitor } = await visitorHash(c, now, tz, r.ip, r.ua ?? '');

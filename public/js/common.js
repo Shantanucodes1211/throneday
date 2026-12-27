@@ -24,6 +24,9 @@ export async function api(path, body) {
 
 export const eur = (cents) => new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR', minimumFractionDigits: cents % 100 ? 2 : 0 }).format(cents / 100);
 export const num = (n) => new Intl.NumberFormat('en-IE').format(n);
+/** "Tuesday 12 January", from a plain YYYY-MM-DD. */
+export const dayName = (day) => new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(`${day}T12:00:00Z`));
+export const city = (timezone) => timezone.split('/').pop().replace('_', ' ');
 /** Exact local time, with the timezone spelled out. */
 export const when = (iso, seconds = false) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}), timeZoneName: 'short' }).format(new Date(iso));
 
@@ -39,19 +42,12 @@ export function ago(iso) {
 let base = null;
 export function syncClock(iso) { base = { server: Date.parse(iso), mono: performance.now() }; }
 export const serverNow = () => (base ? base.server + performance.now() - base.mono : null);
-const DAY = 86_400_000;
 
 export function remaining(ms) {
   const s = Math.max(0, Math.ceil(ms / 1000));
   return `${String(Math.floor(s / 3600)).padStart(2, '0')}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m ${String(s % 60).padStart(2, '0')}s`;
 }
-/** Shows the share of the 24 hours still left as the row's background. */
-export function drain(lot, iso) {
-  const left = Date.parse(iso) - serverNow();
-  lot.style.setProperty('--left', Math.max(0, Math.min(1, left / DAY)).toFixed(5));
-  lot.classList.toggle('closing', left <= 3_600_000);
-}
-const timeLeft = (iso, now = serverNow()) => (now == null ? '' : Date.parse(iso) > now ? remaining(Date.parse(iso) - now) : 'Ended');
+const timeLeft = (iso, now = serverNow()) => (now == null ? '' : Date.parse(iso) > now ? remaining(Date.parse(iso) - now) : 'closed');
 /** Keeps every [data-expires] element on the page counting down. */
 function tick() {
   const now = serverNow();
@@ -59,13 +55,12 @@ function tick() {
     for (const el of document.querySelectorAll('[data-expires]')) {
       const text = timeLeft(el.dataset.expires, now);
       if (el.textContent !== text) el.textContent = text;
-      const lot = el.closest('.lot');
-      if (lot) drain(lot, el.dataset.expires);
+      el.classList.toggle('soon', Date.parse(el.dataset.expires) - now <= 3_600_000);
     }
   }
   setTimeout(tick, 250);
 }
-export const countdown = (iso) => h('span', { class: 'clock', 'data-expires': iso, role: 'timer', 'aria-label': `Campaign ends ${when(iso, true)}` }, timeLeft(iso));
+export const countdown = (iso) => h('span', { class: 'clock', 'data-expires': iso, role: 'timer', 'aria-label': `Closes ${when(iso, true)}` }, timeLeft(iso));
 
 /** Live leaderboard: server-sent events, or polling if the stream is refused. */
 export function onLive(fn) {

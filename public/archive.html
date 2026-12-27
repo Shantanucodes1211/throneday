@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Past campaigns on Throneday</title>
-<meta name="description" content="Every Throneday campaign that has ended, with its confirmed bid.">
+<title>Past days on Throneday</title>
+<meta name="description" content="The final ranking for every day that is over on Throneday.">
 
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/poppins-600.woff2" as="font" type="font/woff2" crossorigin>
@@ -15,8 +15,8 @@
 <body>
 <p class="testmode" id="testmode" hidden>Test mode. Nobody gets charged.</p>
 <header class="top"><div class="wrap"><a class="wordmark" href="/"><img src="/icon.svg" alt="">Throneday</a><p class="today" id="today"></p><nav aria-label="Main"><a href="/archive" aria-current="page">Archive</a><a href="/terms">Terms</a><a href="/advertise">Advertise</a><a class="icon" href="/#find" aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></a><button class="icon" id="theme" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg></button></nav></div></header>
-<main class="wrap page"><div class="title"><h1>Past campaigns</h1><p class="note">Everyone who has had their 24 hours. These bids are history and don't count toward today's leaderboard.</p></div>
-<div class="panel scroll"><table class="data"><thead><tr><th>Business</th><th>Ran</th><th class="num">Opening bid</th><th class="num">Added</th><th class="num">Final bid</th><th class="num">Best position</th><th class="num">Clicks</th></tr></thead><tbody id="rows"></tbody></table><p id="none" hidden>Nobody has finished their 24 hours yet.</p></div><p><button class="btn" id="more" hidden>Show older campaigns</button></p></main>
+<main class="wrap page"><div class="title"><h1>Past days</h1><p class="note">The final ranking for each day that's over. These bids are history and don't count toward today or tomorrow.</p></div>
+<div id="days"></div><p id="none" hidden>No day has finished yet. Come back tomorrow.</p><p><button class="btn" id="more" hidden>Show earlier days</button></p></main>
 <footer><div class="wrap"><p>Throneday — Every bid counts. Every second matters.</p><p><a href="/terms">Advertising terms</a></p></div></footer>
 </body>
 </html>

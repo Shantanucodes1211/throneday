@@ -3,23 +3,23 @@ import type Stripe from 'stripe';
 import type { Db, Tx } from './db.ts';
 import { clock, tx } from './db.ts';
 import type { PaymentProvider } from './provider.ts';
-import { activate, addContribution, adjustForReversal, lockAuction, minimumWinningBid, ranking, withdraw, wouldLead } from './auction.ts';
+import { addContribution, adjustForReversal, days, enter, lockAuction, minimumWinningBid, openRanking, withdraw, wouldLead } from './auction.ts';
 import { MAX_PAYMENT_CENTS, OPENING_BID_CENTS, TERMS_VERSION } from './config.ts';
 import { UserError, notFound } from './errors.ts';
-import { at, eur, notify } from './notifications.ts';
+import { at, dayName, eur, notify } from './notifications.ts';
 
 export type BidRequest = {
-  businessId: string; kind: 'initial' | 'topup'; amountCents: number;
+  businessId: string; day: string; kind: 'initial' | 'topup'; amountCents: number;
   target: 'first' | 'any'; fallback: 'keep' | 'refund'; termsVersion: string; idempotencyKey: string;
 };
 
 /** Validates a bid against the live auction and opens a checkout. No money has moved when this returns. */
-export async function createBid(db: Db, provider: PaymentProvider, advertiserId: string, r: BidRequest) {
+export async function createBid(db: Db, provider: PaymentProvider, tz: string, advertiserId: string, r: BidRequest) {
   if (r.termsVersion !== TERMS_VERSION) throw new UserError(409, 'terms_changed', 'The advertising terms have changed. Reload the page and review them.');
   if (!Number.isSafeInteger(r.amountCents) || r.amountCents <= 0 || r.amountCents % 100 !== 0) throw new UserError(400, 'invalid_amount', 'Enter a whole number of euros.');
   if (r.amountCents > MAX_PAYMENT_CENTS) throw new UserError(400, 'invalid_amount', `A single payment can be at most ${eur(MAX_PAYMENT_CENTS)}.`);
   const requestHash = createHash('sha256')
-    .update(JSON.stringify([r.businessId, r.kind, r.amountCents, r.target, r.fallback, r.termsVersion])).digest('hex');
+    .update(JSON.stringify([r.businessId, r.day, r.kind, r.amountCents, r.target, r.fallback, r.termsVersion])).digest('hex');
 
   const payment = await tx(db, async (c) => {
     const now = await lockAuction(c);
@@ -33,19 +33,24 @@ export async function createBid(db: Db, provider: PaymentProvider, advertiserId:
     if (!business) throw notFound('Business');
     if (['rejected', 'suspended'].includes(business.ad_status)) throw new UserError(409, 'ad_not_eligible', `This advertisement is ${business.ad_status} and cannot bid.`);
 
-    const live = (await c.query(`select id, status, eligible_cents from campaigns where business_id = $1 and status in ('active','awaiting_approval')`, [business.id])).rows[0];
-    const rows = await ranking(c, now);
+    // The day is part of the request: a form opened before midnight must not quietly buy the day after.
+    const { tomorrow } = await days(c, now, tz);
+    if (r.day !== tomorrow.day) {
+      throw new UserError(409, 'bidding_closed', `Bidding for ${dayName(r.day)} has closed, and nothing was charged. You can now bid for ${dayName(tomorrow.day)}.`);
+    }
+    const live = (await c.query(`select id, status, eligible_cents from campaigns where business_id = $1 and day = $2 and status in ('entered','awaiting_approval')`, [business.id, tomorrow.day])).rows[0];
+    const rows = await openRanking(c, now);
     const min = minimumWinningBid(rows);
 
     let campaignId: string;
     let total = r.amountCents;
     if (r.kind === 'topup') {
-      if (live?.status === 'awaiting_approval') throw new UserError(409, 'awaiting_approval', 'Your campaign has not started yet. You can raise the bid once it is approved and live.');
-      if (!live) throw new UserError(409, 'campaign_expired', 'This campaign has ended, so it cannot take another payment. Start a new 24-hour campaign instead.', { newCampaign: true });
+      if (live?.status === 'awaiting_approval') throw new UserError(409, 'awaiting_approval', 'We are still checking your ad. You can raise your bid once it is approved.');
+      if (!live) throw new UserError(409, 'no_bid', 'You have no bid for this day yet. Place one first.');
       campaignId = live.id;
       total += live.eligible_cents;
     } else {
-      if (live) throw new UserError(409, 'campaign_exists', 'This business already has a running campaign. Raise its bid instead.');
+      if (live) throw new UserError(409, 'bid_exists', 'This business already has a bid for that day. Raise it instead.');
       if (r.amountCents < OPENING_BID_CENTS) throw new UserError(400, 'below_minimum', `The smallest opening bid is ${eur(OPENING_BID_CENTS)}.`);
       campaignId = '';
     }
@@ -53,14 +58,14 @@ export async function createBid(db: Db, provider: PaymentProvider, advertiserId:
     const leads = wouldLead(rows, campaignId, total);
     const facts = { minimumWinningCents: min, additionalToFirstCents: min - (total - r.amountCents) };
     if (r.target === 'first' && !leads) {
-      throw new UserError(409, 'below_winning_bid', `First position now needs a cumulative bid of ${eur(min)}, which is ${eur(facts.additionalToFirstCents)} from you.`, facts);
+      throw new UserError(409, 'below_winning_bid', `First place now needs ${eur(min)} in total, which is ${eur(facts.additionalToFirstCents)} from you.`, facts);
     }
     // More than the leader but less than EUR 10 more would buy nothing over matching them, so don't sell it.
     if (!leads && rows[0] && total > rows[0].eligible_cents) {
       throw new UserError(409, 'below_increment', `That is above the leading bid of ${eur(rows[0].eligible_cents)} but short of the ${eur(min)} needed to overtake it. Bid ${eur(min)} in total, or no more than the leading bid.`, facts);
     }
 
-    if (r.kind === 'initial') campaignId = (await c.query('insert into campaigns (business_id) values ($1) returning id', [business.id])).rows[0].id;
+    if (r.kind === 'initial') campaignId = (await c.query('insert into campaigns (business_id, day, starts_at, ends_at) values ($1, $2, $3, $4) returning id', [business.id, tomorrow.day, tomorrow.startsAt, tomorrow.endsAt])).rows[0].id;
     return (await c.query(
       `insert into payments (advertiser_id, campaign_id, kind, amount_cents, target, fallback, terms_version, provider, idempotency_key, request_hash, created_at)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning *`,
@@ -73,7 +78,7 @@ export async function createBid(db: Db, provider: PaymentProvider, advertiserId:
   // retry, because the provider deduplicates on the payment id.
   const session = await provider.createCheckout({
     paymentId: payment.id, amountCents: payment.amount_cents,
-    description: payment.kind === 'initial' ? 'Throneday 24-hour sponsored campaign' : 'Throneday additional bid (does not extend the campaign)',
+    description: `Throneday ${payment.kind === 'initial' ? 'bid' : 'additional bid'} for ${dayName(r.day)}`,
   });
   await db.query('update payments set checkout_session_id = $2, checkout_url = $3 where id = $1', [payment.id, session.sessionId, session.url]);
   return { paymentId: payment.id as string, checkoutUrl: session.url };
@@ -81,11 +86,13 @@ export async function createBid(db: Db, provider: PaymentProvider, advertiserId:
 
 const REFUND_REASONS = {
   amount_mismatch: 'the amount received did not match the bid',
-  duplicate_campaign: 'this business already had a running campaign',
+  duplicate_campaign: 'this business already had a bid for that day',
   ad_not_approved: 'the advertisement was not approved',
-  campaign_expired: 'the campaign had already ended when the payment was confirmed',
-  position_unavailable: 'first position was no longer available at your bid, and you chose a refund in that case',
-  cancelled_by_advertiser: 'you cancelled before the campaign started',
+  bidding_closed: 'bidding had already closed when the payment was confirmed',
+  not_approved_in_time: 'we did not approve your ad before bidding closed',
+  left_ranking: 'your bid was no longer in the ranking',
+  position_unavailable: 'first place was no longer available at your bid, and you chose a refund in that case',
+  cancelled_by_advertiser: 'you cancelled your bid',
   suspended: 'the advertisement was suspended',
 } as const;
 type RefundReason = keyof typeof REFUND_REASONS;
@@ -102,13 +109,13 @@ async function deliver(c: Tx, p: any, now: Date) {
   const { rows: [own] } = await c.query('select status, eligible_cents from campaigns where id = $1', [p.campaign_id]);
   const net = p.amount_cents - p.refunded_cents - p.disputed_cents;
   const total = net + (p.kind === 'topup' ? own.eligible_cents : 0);
-  if (p.target === 'first' && p.fallback === 'refund' && !wouldLead(await ranking(c, now), p.campaign_id, total)) {
+  if (p.target === 'first' && p.fallback === 'refund' && !wouldLead(await openRanking(c, now), p.campaign_id, total)) {
     await queueRefund(c, p, 'position_unavailable', now);
     if (p.kind === 'initial') await c.query(`update campaigns set status = 'cancelled', end_reason = 'position_unavailable' where id = $1`, [p.campaign_id]);
     return 'refund:position_unavailable';
   }
   await c.query(`update payments set status = 'applied' where id = $1`, [p.id]);
-  if (p.kind === 'initial') await activate(c, p.campaign_id, p.amount_cents, now);
+  if (p.kind === 'initial') await enter(c, p.campaign_id, p.amount_cents, now);
   else await addContribution(c, p.campaign_id, p.id, p.amount_cents, now);
   return 'applied';
 }
@@ -130,7 +137,7 @@ async function onPaid(c: Tx, s: Stripe.Checkout.Session, now: Date): Promise<str
   }
 
   const campaign = (await c.query(
-    `select c.id, c.status, c.business_id, b.ad_status from campaigns c join businesses b on b.id = c.business_id where c.id = $1`, [p.campaign_id])).rows[0];
+    `select c.id, c.status, c.business_id, c.day, c.starts_at, b.ad_status from campaigns c join businesses b on b.id = c.business_id where c.id = $1`, [p.campaign_id])).rows[0];
   const refuse = async (reason: RefundReason) => {
     await queueRefund(c, { ...p, amount_cents: s.amount_total ?? p.amount_cents }, reason, now);
     if (p.kind === 'initial') await c.query(`update campaigns set status = 'cancelled', end_reason = $2 where id = $1`, [p.campaign_id, reason]);
@@ -138,9 +145,10 @@ async function onPaid(c: Tx, s: Stripe.Checkout.Session, now: Date): Promise<str
   };
 
   if (s.amount_total !== p.amount_cents || s.currency !== 'eur') return refuse('amount_mismatch');
-  if (p.kind === 'topup') return campaign.status === 'active' ? deliver(c, p, now) : refuse('campaign_expired');
+  if (campaign.starts_at <= now) return refuse('bidding_closed');
+  if (p.kind === 'topup') return campaign.status === 'entered' ? deliver(c, p, now) : refuse('left_ranking');
 
-  const live = await c.query(`select 1 from campaigns where business_id = $1 and status in ('active','awaiting_approval')`, [campaign.business_id]);
+  const live = await c.query(`select 1 from campaigns where business_id = $1 and day = $2 and status in ('entered','awaiting_approval')`, [campaign.business_id, campaign.day]);
   if (live.rowCount) return refuse('duplicate_campaign');
   if (['rejected', 'suspended'].includes(campaign.ad_status)) return refuse('ad_not_approved');
   if (campaign.ad_status === 'approved') return deliver(c, p, now);
@@ -218,7 +226,7 @@ export async function handleWebhook(db: Db, providerName: string, e: Stripe.Even
   });
 }
 
-/** Admin decision on an advertisement. Approval is what starts a campaign that is already paid. */
+/** Admin decision on an advertisement. Approval is what puts a bid that is already paid into the ranking. */
 export async function reviewAd(db: Db, businessId: string, decision: 'approve' | 'reject' | 'suspend', categories: string[], note: string) {
   return tx(db, async (c) => {
     const now = await lockAuction(c);
@@ -230,19 +238,25 @@ export async function reviewAd(db: Db, businessId: string, decision: 'approve' |
     await c.query(`update businesses set ad_status = $2, categories = case when $2 = 'approved' then $3 else categories end, review_note = $4, reviewed_at = $5 where id = $1`,
       [businessId, status, categories, note || null, now]);
 
-    const held = (await c.query(
-      `select p.* from payments p join campaigns c on c.id = p.campaign_id
-        where c.business_id = $1 and c.status = 'awaiting_approval' and p.status = 'held' for update of p`, [businessId])).rows[0];
-    if (held) {
-      if (decision === 'approve') await deliver(c, held, now);
+    const heldBids = (await c.query(
+      `select p.*, c.starts_at from payments p join campaigns c on c.id = p.campaign_id
+        where c.business_id = $1 and c.status = 'awaiting_approval' and p.status = 'held' for update of p`, [businessId])).rows;
+    for (const held of heldBids) {
+      if (held.starts_at <= now) await closeHeld(c, held, now);
+      else if (decision === 'approve') await deliver(c, held, now);
       else {
         await queueRefund(c, held, 'ad_not_approved', now);
         await c.query(`update campaigns set status = 'cancelled', end_reason = 'ad_not_approved' where id = $1`, [held.campaign_id]);
       }
     }
     if (decision === 'suspend') {
-      const active = (await c.query(`select id from campaigns where business_id = $1 and status = 'active'`, [businessId])).rows[0];
-      if (active) await withdraw(c, active.id, 'suspended', now);
+      const entries = (await c.query(`select id, starts_at from campaigns where business_id = $1 and status = 'entered' and ends_at > $2`, [businessId, now])).rows;
+      for (const e of entries) {
+        await withdraw(c, e.id, 'suspended', now);
+        if (e.starts_at <= now) continue; // already being shown: no automatic refund
+        const paid = (await c.query(`select * from payments where campaign_id = $1 and status = 'applied' and disputed_cents = 0 and refunded_cents < amount_cents for update`, [e.id])).rows;
+        for (const p of paid) await queueRefund(c, p, 'suspended', now);
+      }
     }
     if (decision === 'reject') {
       await notify(c, { advertiserId: b.advertiser_id, type: 'ad_rejected', key: b.id, now,
@@ -254,14 +268,27 @@ export async function reviewAd(db: Db, businessId: string, decision: 'approve' |
 
 
 
-/** An advertiser can back out, with a full refund, until the campaign starts. */
+async function closeHeld(c: Tx, p: any, now: Date) {
+  await queueRefund(c, p, 'not_approved_in_time', now);
+  await c.query(`update campaigns set status = 'cancelled', end_reason = 'not_approved_in_time' where id = $1`, [p.campaign_id]);
+}
+
+/** After closing time, refunds bids whose ad was never approved. They were never in the ranking. */
+export async function refundUnapproved(c: Tx, now: Date) {
+  const { rows } = await c.query(
+    `select p.* from payments p join campaigns c on c.id = p.campaign_id
+      where c.status = 'awaiting_approval' and p.status = 'held' and c.starts_at <= $1 for update of p`, [now]);
+  for (const p of rows) await closeHeld(c, p, now);
+}
+
+/** An advertiser can back out, with a full refund, until the ad is approved. */
 export async function cancelHeldCampaign(db: Db, advertiserId: string, campaignId: string) {
   await tx(db, async (c) => {
     const now = await lockAuction(c);
     const p = (await c.query(
       `select p.* from payments p join campaigns c on c.id = p.campaign_id
         where c.id = $1 and p.advertiser_id = $2 and c.status = 'awaiting_approval' and p.status = 'held' for update of p`, [campaignId, advertiserId])).rows[0];
-    if (!p) throw new UserError(409, 'not_cancellable', 'Only a paid campaign that has not started yet can be cancelled.');
+    if (!p) throw new UserError(409, 'not_cancellable', 'Only a bid whose ad is still being checked can be cancelled.');
     await queueRefund(c, p, 'cancelled_by_advertiser', now);
     await c.query(`update campaigns set status = 'cancelled', end_reason = 'cancelled_by_advertiser' where id = $1`, [campaignId]);
   });
@@ -291,12 +318,12 @@ export async function processRefunds(db: Db, provider: PaymentProvider) {
   }
 }
 
-/** Closes checkouts for additional bids on campaigns that have ended, so nobody pays only to be refunded. */
+/** Closes open checkouts once bidding for their day is over, so nobody pays only to be refunded. */
 export async function closeStaleCheckouts(db: Db, provider: PaymentProvider) {
+  const now = await clock(db);
   const { rows } = await db.query(
     `select p.id, p.checkout_session_id from payments p join campaigns c on c.id = p.campaign_id
-      where p.status = 'created' and p.kind = 'topup' and p.provider = $1 and p.checkout_session_id is not null
-        and c.status in ('expired','withdrawn') limit 20`, [provider.name]);
+      where p.status = 'created' and p.provider = $1 and p.checkout_session_id is not null and c.starts_at <= $2 limit 20`, [provider.name, now]);
   for (const p of rows) {
     try {
       await provider.expireCheckout(p.checkout_session_id);

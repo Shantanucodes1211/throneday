@@ -8,9 +8,9 @@ const MAX_PER_IP = 20;
 
 /**
  * Pushes the leaderboard over server-sent events. Refreshes on Postgres NOTIFY (so every app instance hears
- * about every change), at the exact moment the next campaign expires, and every 15 seconds as a clock sync.
+ * about every change), at the moment the day changes, and every 15 seconds as a clock sync.
  */
-export function createLive(db: Db, databaseUrl: string, mode: string) {
+export function createLive(db: Db, databaseUrl: string, mode: string, tz: string) {
   const streams = new Map<ServerResponse, string>();
   let timer: NodeJS.Timeout | undefined;
   let running = false;
@@ -31,9 +31,9 @@ export function createLive(db: Db, databaseUrl: string, mode: string) {
     clearTimeout(timer);
     let wait = 15_000;
     try {
-      const s = await liveSnapshot(db, mode);
+      const s = await liveSnapshot(db, mode, tz);
       for (const res of streams.keys()) write(res, s);
-      for (const c of s.campaigns) wait = Math.min(wait, c.expiresAt.getTime() - s.serverTime.getTime() + 5);
+      wait = Math.min(wait, s.tomorrow.closesAt.getTime() - s.serverTime.getTime() + 5);
     } catch (e) {
       console.error('leaderboard refresh failed', (e as Error).message);
       wait = 2000;
@@ -76,7 +76,7 @@ export function createLive(db: Db, databaseUrl: string, mode: string) {
       streams.set(res, ip);
       res.on('close', () => streams.delete(res));
       res.writeHead(200, { ...headers, 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
-      try { write(res, await liveSnapshot(db, mode)); } catch { res.destroy(); }
+      try { write(res, await liveSnapshot(db, mode, tz)); } catch { res.destroy(); }
       return true;
     },
   };
