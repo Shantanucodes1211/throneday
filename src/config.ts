@@ -1,0 +1,62 @@
+import { randomBytes } from 'node:crypto';
+
+export type PaymentsMode = 'sandbox' | 'stripe_test' | 'stripe_live';
+export type Config = ReturnType<typeof loadConfig>;
+
+export const MIN_INCREMENT_CENTS = 1000;
+export const OPENING_BID_CENTS = 1000;
+export const MAX_PAYMENT_CENTS = 99_999_900; // Stripe's ceiling for a single EUR charge
+export const TERMS_VERSION = '2026-12-draft-1';
+
+/** Reads and validates configuration. Throws instead of starting in an unsafe state. */
+export function loadConfig(env: Record<string, string | undefined>) {
+  const production = env.NODE_ENV === 'production';
+  const mode = (env.PAYMENTS_MODE ?? 'sandbox') as PaymentsMode;
+  if (!['sandbox', 'stripe_test', 'stripe_live'].includes(mode)) throw new Error(`Unknown PAYMENTS_MODE "${mode}"`);
+  const need = (k: string) => {
+    const v = env[k];
+    if (!v) throw new Error(`${k} is required`);
+    return v;
+  };
+
+  const publicOrigin = new URL(env.PUBLIC_ORIGIN ?? 'http://localhost:3000').origin;
+  if (production && !publicOrigin.startsWith('https://')) throw new Error('PUBLIC_ORIGIN must be https in production');
+  if (production && mode === 'sandbox') throw new Error('The payment sandbox cannot run with NODE_ENV=production');
+
+  let stripeKey = '';
+  let webhookSecret = `whsec_${randomBytes(24).toString('hex')}`;
+  if (mode !== 'sandbox') {
+    stripeKey = need('STRIPE_SECRET_KEY');
+    webhookSecret = need('STRIPE_WEBHOOK_SECRET');
+    const live = /^(sk|rk)_live_/.test(stripeKey);
+    if (live !== (mode === 'stripe_live')) throw new Error(`STRIPE_SECRET_KEY does not match PAYMENTS_MODE=${mode}`);
+  }
+  if (mode === 'stripe_live') {
+    // Three separate human sign-offs. Each names a person, so there is someone to ask.
+    for (const k of ['LIVE_PAYMENTS_AUTHORIZED_BY', 'LIVE_SECURITY_REVIEWED_BY', 'LIVE_TERMS_REVIEWED_BY']) need(k);
+    if (/draft/i.test(TERMS_VERSION)) throw new Error('Advertising terms are still a draft: publish reviewed terms and update TERMS_VERSION');
+    if (!production) throw new Error('Live payments require NODE_ENV=production');
+  }
+
+  const siteTimezone = env.SITE_TIMEZONE ?? 'Europe/Berlin';
+  new Intl.DateTimeFormat('en', { timeZone: siteTimezone }); // throws on an unknown zone
+
+  return {
+    production,
+    paymentsMode: mode,
+    stripeKey,
+    webhookSecret,
+    publicOrigin,
+    siteTimezone,
+    databaseUrl: env.DATABASE_URL ?? 'postgres://outbid:outbid@localhost:5432/outbid_dev',
+    port: Number(env.PORT ?? 3000),
+    host: env.HOST ?? '127.0.0.1',
+    /** Number of trusted reverse proxies in front of the app; 0 means use the socket address. */
+    trustProxyHops: Number(env.TRUST_PROXY_HOPS ?? 0),
+    smtpUrl: env.SMTP_URL,
+    mailFrom: env.MAIL_FROM ?? 'OUTBID <no-reply@outbid.invalid>',
+    aiMatching: env.AI_MATCHING === 'on',
+    aiModel: env.AI_MODEL ?? 'claude-opus-5-6',
+    rateLimits: env.RATE_LIMITS !== 'off' || production,
+  };
+}

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OUTBID: 24-hour sponsored bidding</title>
+<meta name="description" content="Promote your business for 24 hours. Outbid competitors by €10 to secure the highest sponsored position.">
+
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/poppins-600.woff2" as="font" type="font/woff2" crossorigin>
+<script src="/js/theme.js"></script>
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/js/home.js"></script>
+</head>
+<body>
+<p class="testmode" id="testmode" hidden>Test mode. Nobody gets charged.</p>
+<header class="top"><div class="wrap"><a class="wordmark" href="/"><img src="/icon.svg" alt="">outbid.lol</a><p class="today" id="today"></p><nav aria-label="Main"><a href="/archive">Archive</a><a href="/terms">Terms</a><a href="/advertise">Advertise</a><a class="icon" href="/#find" aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></a><button class="icon" id="theme" aria-label="Switch between light and dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg></button></nav></div></header>
+<main>
+<div class="wrap">
+<div class="pills" id="pills" role="group" aria-label="Filter by category"></div>
+<div class="claim">
+  <p class="switch"><a href="#leaderboard" aria-current="true">Live now</a><a href="/archive">Past campaigns</a></p>
+  <h1>Bid today. Compete for the top.</h1>
+  <p>Promote your business for 24 hours. Outbid competitors by €10 to secure the highest sponsored position.</p>
+  <div class="price"><span>Claim #1 for</span><span class="stepper"><button class="step" id="less" type="button" aria-label="Bid 10 euros less">−</button><output id="price" aria-live="polite">…</output><button class="step" id="extra" type="button" aria-label="Bid 10 euros more">+</button></span></div>
+  <form id="claim" action="/advertise"><input name="url" inputmode="url" autocomplete="url" aria-label="Your business website" placeholder="Your business website"><input name="euros" type="hidden"><button class="btn">Start your 24-hour bid</button></form>
+  <p class="links"><a href="#leaderboard">View live leaderboard</a></p>
+  <p class="disclosure">Sponsored positions may change when another eligible business places a higher qualifying bid.</p>
+</div>
+<div class="columns">
+<section id="leaderboard" aria-labelledby="lb">
+  <div class="head"><h2 id="lb">Live leaderboard</h2><p class="next-bid" id="next"></p></div>
+  <p class="msg" id="ended" hidden>You just missed them. That campaign has ended.</p>
+  <ol class="board" id="board"></ol>
+  <p class="note small" id="sync">These spots are all sponsored. The bar shows how much of each 24 hours is left.</p>
+</section>
+<div class="aside">
+<section class="search" id="find" aria-labelledby="se"><h2 id="se">Find a business</h2>
+  <form id="search" role="search"><input type="search" name="q" aria-label="What do you need?" placeholder="Try: plumber" maxlength="120" required><button class="btn">Search</button></form>
+  <p class="note small">We only show businesses that fit your search. All sponsored, highest bid first.</p>
+  <div id="results" aria-live="polite"></div></section>
+<section aria-labelledby="ac"><div class="head"><h2 id="ac">Recent bidding</h2><a class="small" href="/archive">See all</a></div><ol class="activity" id="activity"></ol></section>
+</div>
+</div>
+<section id="stats" aria-labelledby="fi"><h2 id="fi">The numbers</h2><p class="note small" id="figures-note"></p><div id="figures"></div></section>
+</div>
+</main>
+<footer><div class="wrap"><p>OUTBID — Every bid counts. Every second matters.</p><p><a href="/terms">Advertising terms</a></p></div></footer>
+</body>
+</html>

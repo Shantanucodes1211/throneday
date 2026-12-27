@@ -1,0 +1,191 @@
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { DAY, HOUR, UA, world, type World } from './helpers.ts';
+import { loadConfig, TERMS_VERSION } from '../src/config.ts';
+import { htmlToText, fetchPageText, isPublicAddress, parseWebsite } from '../src/sitefetch.ts';
+import { topCategories } from '../src/taxonomy.ts';
+import { classifyPending } from '../src/matching.ts';
+
+let w: World;
+beforeEach(async () => { w = await world(); });
+afterEach(async () => { await w.close(); });
+
+describe('advertiser isolation', () => {
+  it('keeps every private object and action to its owner', async () => {
+    const a = await w.business('Alpha'), b = await w.business('Beta');
+    const p = await w.pay(a, 50);
+    const mine = (await w.call('GET', '/api/me', b.cookie)).body;
+    for (const secret of [a.email, a.businessId, p.paymentId]) assert.ok(!mine.includes(secret));
+    assert.equal((await w.bid({ ...b, businessId: a.businessId }, 60)).status, 404);
+    assert.equal((await w.bid({ ...b, businessId: a.businessId }, 60, { kind: 'topup' })).status, 404);
+    assert.equal((await w.call('GET', `/api/sandbox/checkout?session=cs_sandbox_${p.paymentId}`, b.cookie)).status, 404);
+    assert.equal((await w.review(a, 'suspend')).status, 200);
+  });
+  it('needs a login, an admin role, and the right origin', async () => {
+    const a = await w.business('Alpha', { approve: false });
+    assert.equal((await w.call('GET', '/api/me')).status, 401);
+    assert.equal((await w.call('GET', '/api/admin/overview', a.cookie)).status, 404);
+    assert.equal((await w.call('POST', `/api/admin/businesses/${a.businessId}/review`, a.cookie, { decision: 'approve', categories: ['software'], note: '' })).status, 404);
+    assert.equal((await w.call('POST', '/api/preferences', a.cookie, { bidding: false, service: false }, { origin: 'https://evil.example' })).status, 403);
+  });
+  it('refuses fields the form does not have, such as making yourself admin', async () => {
+    assert.equal((await w.call('POST', '/api/register', '', { email: 'x@y.dev', password: 'long enough pw', is_admin: true })).status, 400);
+  });
+  it('requires accepted, current terms', async () => {
+    const a = await w.business('Alpha');
+    const base = { businessId: a.businessId, kind: 'initial', amountCents: 5000, target: 'any', fallback: 'keep', idempotencyKey: 'k'.repeat(12) };
+    assert.equal((await w.call('POST', '/api/bids', a.cookie, { ...base, acceptTerms: false, termsVersion: TERMS_VERSION })).status, 400);
+    assert.equal((await w.call('POST', '/api/bids', a.cookie, { ...base, acceptTerms: true, termsVersion: 'old' })).json.error, 'terms_changed');
+  });
+  it('publishes no email, id or payment detail', async () => {
+    const a = await w.business('Alpha');
+    const p = await w.pay(a, 50);
+    for (const u of ['/api/live', '/api/stats', '/api/activity', '/api/archive', '/api/search?q=software']) {
+      const { body } = await w.call('GET', u);
+      for (const s of [a.email, a.id, a.businessId, p.paymentId]) assert.ok(!body.includes(s), u);
+    }
+  });
+  it('suspending removes the ad from ranking and search immediately', async () => {
+    const a = await w.business('Alpha'), b = await w.business('Beta');
+    await w.pay(a, 90); await w.pay(b, 50);
+    await w.review(a, 'suspend');
+    assert.deepEqual(await w.names(), ['Beta']);
+    assert.equal((await w.bid(a, 90)).json.error, 'ad_not_eligible');
+  });
+});
+
+describe('search', () => {
+  it('filters by relevance first, then orders by active bid; money cannot buy relevance', async () => {
+    const plumbS = await w.business('Pipeworks', { categories: ['home'] }), plumbL = await w.business('Drainpro', { categories: ['home'] });
+    const rich = await w.business('Megabank', { categories: ['finance'], description: 'plumber plumber plumber boiler repair leak' });
+    await w.pay(plumbS, 20); await w.pay(plumbL, 40); await w.pay(rich, 5000);
+    const find = async (q: string) => (await w.call('GET', `/api/search?q=${encodeURIComponent(q)}`)).json.results.map((r: any) => r.name);
+    assert.deepEqual(await find('emergency plumber'), ['Drainpro', 'Pipeworks']);
+    assert.deepEqual(await find('megabank'), ['Megabank']);
+    assert.deepEqual(await find('quantum chromodynamics'), []);
+    w.advance(DAY);
+    assert.deepEqual(await find('plumber'), []);
+  });
+  it('understands everyday queries in English and German', () => {
+    for (const [q, c] of [['tax advisor near me', 'accounting'], ['Zahnarzt Berlin', 'health'], ['sushi delivery', 'food'], ['web hosting', 'it_services'], ['Umzug Köln', 'logistics']] as const) assert.ok(topCategories(q).includes(c), q);
+  });
+  it('uses AI categories when available, and keywords when AI fails; approval stays with a person', async () => {
+    const a = await w.business('Alpha', { approve: false, description: 'Bakery with fresh bread and coffee' });
+    await classifyPending(w.db, async () => ['travel'], async () => 'some page');
+    let p = (await w.call('GET', '/api/admin/overview', w.boss.cookie)).json.pending[0];
+    assert.deepEqual([p.suggested_categories, p.classified_by], [['travel'], 'AI, website']);
+    await w.db.query('update businesses set classified_at = null');
+    const quiet = console.warn; console.warn = () => {};
+    await classifyPending(w.db, async () => { throw new Error('down'); }, async () => { throw new Error('unreachable'); });
+    console.warn = quiet;
+    p = (await w.call('GET', '/api/admin/overview', w.boss.cookie)).json.pending[0];
+    assert.deepEqual([p.suggested_categories, p.classified_by], [['food'], 'keywords, ad text only']);
+    assert.equal((await w.db.query('select ad_status from businesses where id = $1', [a.businessId])).rows[0].ad_status, 'pending');
+  });
+});
+
+describe('traffic', () => {
+  const view = (ip: string, ua = UA) => w.call('POST', '/api/pageview', '', {}, { 'x-forwarded-for': ip, 'user-agent': ua });
+  const visitors = async () => (await w.call('GET', '/api/stats')).json.visitors;
+  it('counts each visitor once a day, skips bots, and rolls days over', async () => {
+    await Promise.all([view('1.1.1.1'), view('1.1.1.1'), view('1.1.1.1'), view('2.2.2.2')]);
+    await view('3.3.3.3', 'Googlebot/2.1 (+http://www.google.com/bot.html)');
+    assert.deepEqual([(await visitors()).today, (await visitors()).yesterday], [2, 0]);
+    assert.equal((await w.db.query('select pageviews from daily_traffic')).rows[0].pageviews, 4);
+    w.advance(DAY);
+    await view('1.1.1.1');
+    let v = await visitors();
+    assert.deepEqual([v.today, v.yesterday, v.last7Days, v.last30Days], [1, 2, 3, 3]);
+    w.advance(7 * DAY);
+    v = await visitors();
+    assert.deepEqual([v.today, v.yesterday, v.last7Days, v.last30Days], [0, 0, 0, 3]);
+    await w.worker.runOnce();
+    assert.equal((await w.db.query('select count(*) as n from daily_visitors')).rows[0].n, 0);
+    assert.equal((await w.db.query('select count(*) as n from traffic_salts')).rows[0].n, 0);
+    assert.equal((await visitors()).last30Days, 3);
+  });
+  it('starts a new day at midnight in the site timezone, not UTC', async () => {
+    const now = new Date((await w.board()).serverTime);
+    const next = new Date(now); next.setUTCHours(22, 30, 0, 0); if (next <= now) next.setUTCDate(next.getUTCDate() + 1);
+    // 22:30 UTC is before midnight in Berlin in winter and after it in summer; compare with Intl either way.
+    w.advance(next.getTime() - now.getTime()); await view('1.1.1.1');
+    w.advance(HOUR); await view('1.1.1.1');
+    const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' });
+    const want = [...new Set([fmt.format(next), fmt.format(new Date(next.getTime() + HOUR))])];
+    assert.deepEqual((await w.db.query('select day from daily_traffic order by day')).rows.map((r) => r.day), want);
+  });
+  it('a spoofed forwarding header does not invent visitors', async () => {
+    for (let i = 0; i < 5; i++) await view(`9.9.9.${i}, 1.1.1.1`);
+    assert.equal((await visitors()).today, 1);
+  });
+  it('counts only real, first clicks', async () => {
+    const a = await w.business('Alpha');
+    await w.pay(a, 50);
+    const go = `/go/${(await w.campaign(a)).id}?from=hero`;
+    const click = (cookie = '', h: Record<string, string> = {}) => w.call('GET', go, cookie, undefined, h);
+    assert.equal((await click()).headers.location, 'https://alpha.com/');
+    await Promise.all([click(), click()]);
+    await click('', { 'user-agent': 'curl/8' });
+    await click('', { 'sec-purpose': 'prefetch', 'x-forwarded-for': '7.7.7.7' });
+    await click(a.cookie, { 'x-forwarded-for': '8.8.8.8' });
+    assert.equal((await w.call('GET', '/api/stats')).json.lifetime.validClicks, 1);
+    w.advance(DAY);
+    assert.match(String((await click()).headers.location), /ended=1/);
+  });
+});
+
+describe('live stream', () => {
+  it('pushes payments at once and an expiry on time, with server time in every message', async () => {
+    const a = await w.business('Alpha');
+    await w.live.start();
+    await w.app.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = w.app.server.address() as { port: number };
+    const seen: any[] = [];
+    const req = http.get({ port, path: '/api/live/stream' }, (res) => {
+      let buf = '';
+      res.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n\n')) >= 0) { const m = /data: (.*)/.exec(buf.slice(0, i)); if (m) seen.push(JSON.parse(m[1]!)); buf = buf.slice(i + 2); } });
+      res.on('error', () => {});
+    });
+    req.on('error', () => {});
+    const until = async (f: (s: any) => boolean) => { for (let i = 0; i < 100; i++) { if (seen.length && f(seen.at(-1))) return; await new Promise((r) => setTimeout(r, 50)); } assert.fail(JSON.stringify(seen.at(-1))); };
+    await until((s) => s.campaigns.length === 0);
+    await w.pay(a, 50);
+    await until((s) => s.campaigns[0]?.name === 'Alpha');
+    const c = await w.campaign(a);
+    const last = new Date((await w.board()).serverTime).getTime();
+    w.advance(c.expires_at.getTime() - last - 1500);
+    await w.db.query(`select pg_notify('auction','')`);
+    await until((s) => s.campaigns.length === 1 && c.expires_at - +new Date(s.serverTime) < 2000);
+    await until((s) => s.campaigns.length === 0);
+    const at = +new Date(seen.at(-1).serverTime) - c.expires_at;
+    assert.ok(at >= 0 && at < 500, `pushed ${at} ms after expiry`);
+    req.destroy();
+  });
+});
+
+describe('launch safety', () => {
+  const live = { NODE_ENV: 'production', PAYMENTS_MODE: 'stripe_live', PUBLIC_ORIGIN: 'https://outbid.lol', STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_WEBHOOK_SECRET: 'whsec_x' };
+  it('will not take live payments without sign-off and reviewed terms', () => {
+    assert.throws(() => loadConfig(live), /LIVE_PAYMENTS_AUTHORIZED_BY/);
+    assert.throws(() => loadConfig({ ...live, LIVE_PAYMENTS_AUTHORIZED_BY: 'a', LIVE_SECURITY_REVIEWED_BY: 'b', LIVE_TERMS_REVIEWED_BY: 'c' }), /still a draft/);
+    assert.throws(() => loadConfig({ ...live, PAYMENTS_MODE: 'stripe_test' }), /does not match/);
+    assert.throws(() => loadConfig({ NODE_ENV: 'production', PUBLIC_ORIGIN: 'https://outbid.lol' }), /sandbox cannot run/);
+  });
+  it('labels sandbox figures as sandbox', async () => assert.equal((await w.call('GET', '/api/stats')).json.mode, 'sandbox'));
+});
+
+describe('website review fetch', () => {
+  it('blocks private, local and special addresses', () => {
+    for (const ip of ['127.0.0.1', '10.1.1.1', '172.20.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255', '::1', '::ffff:127.0.0.1', 'fe80::1', 'fd00::1', '64:ff9b::7f00:1', '2002:7f00:1::']) assert.equal(isPublicAddress(ip), false, ip);
+    for (const ip of ['8.8.8.8', '93.184.216.34', '2606:4700::1111']) assert.equal(isPublicAddress(ip), true, ip);
+  });
+  it('refuses a name that resolves privately, even partly', async () => {
+    await assert.rejects(fetchPageText('https://rebind.com', (async () => [{ address: '8.8.8.8', family: 4 }, { address: '127.0.0.1', family: 4 }]) as any), /non-public/);
+  });
+  it('accepts normal addresses and refuses tricks', () => {
+    assert.equal(parseWebsite('example.com'), 'https://example.com/');
+    for (const bad of ['javascript:alert(1)', 'https://user:pw@site.com', 'http://127.0.0.1', 'http://2130706433', 'http://[::1]/', 'https://site.com:8080', 'http://localhost', 'http://x.internal']) assert.throws(() => parseWebsite(bad), Error, bad);
+  });
+  it('reads visible text, not scripts', () => assert.equal(htmlToText('<meta name="description" content="Fresh bread"><script>casino</script><p>Bakery</p>'), 'Fresh bread Bakery'));
+});

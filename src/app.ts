@@ -1,0 +1,272 @@
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import cookie from '@fastify/cookie';
+import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
+import { fileURLToPath } from 'node:url';
+import type { Config } from './config.ts';
+import { TERMS_VERSION } from './config.ts';
+import { clock, connect, tx } from './db.ts';
+import { UserError, notFound } from './errors.ts';
+import * as auth from './auth.ts';
+import { sandboxProvider, stripeProvider, type PaymentProvider, type SandboxProvider } from './provider.ts';
+import { cancelHeldCampaign, createBid, handleWebhook, reviewAd } from './payments.ts';
+import { amountToFirst, minimumWinningBid, ranking } from './auction.ts';
+import { archive, liveSnapshot, publicConfig, publicStats, recentActivity } from './public.ts';
+import { recordClick, recordPageview, type Placement } from './traffic.ts';
+import { createClassifier, searchBusinesses, type Classifier } from './matching.ts';
+import { CATEGORY_IDS, TAXONOMY } from './taxonomy.ts';
+import { createMailer, type Mailer } from './mail.ts';
+import { createLive } from './live.ts';
+import { createWorker } from './worker.ts';
+import { parseWebsite } from './sitefetch.ts';
+
+declare module 'fastify' { interface FastifyRequest { user: auth.User | null } }
+
+const str = (minLength: number, maxLength: number) => ({ type: 'string', minLength, maxLength });
+const uuid = { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' };
+const body = (properties: Record<string, unknown>, required = Object.keys(properties)) =>
+  ({ body: { type: 'object', additionalProperties: false, required, properties } });
+const idParam = { type: 'object', required: ['id'], properties: { id: uuid } };
+
+export async function buildApp(cfg: Config, override: { ai?: Classifier | null; mailer?: Mailer; provider?: PaymentProvider; fetchText?: (url: string) => Promise<string>; logger?: boolean } = {}) {
+  const db = connect(cfg.databaseUrl);
+  const sandbox: SandboxProvider | null = cfg.paymentsMode === 'sandbox' && !override.provider ? sandboxProvider(cfg) : null;
+  const provider: PaymentProvider = override.provider ?? sandbox ?? stripeProvider(cfg);
+  const mailer = override.mailer ?? createMailer(cfg.smtpUrl, cfg.mailFrom);
+  const ai = override.ai !== undefined ? override.ai : createClassifier(cfg);
+  const live = createLive(db, cfg.databaseUrl, cfg.paymentsMode);
+  const worker = createWorker({ db, cfg, provider, mailer, ai, fetchText: override.fetchText });
+
+  const app = Fastify({
+    logger: override.logger ? { redact: ['req.headers.cookie', 'req.headers.authorization'] } : false,
+    trustProxy: (_address: string, hop: number) => hop < cfg.trustProxyHops,
+    bodyLimit: 256 * 1024,
+    ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
+  });
+  const secure = cfg.publicOrigin.startsWith('https://');
+  const cookieName = secure ? '__Host-outbid' : 'outbid';
+  const securityHeaders: Record<string, string> = {
+    'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin', 'x-frame-options': 'DENY',
+    'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+    ...(secure ? { 'strict-transport-security': 'max-age=31536000; includeSubDomains' } : {}),
+  };
+
+  await app.register(cookie);
+  await app.register(rateLimit, { global: cfg.rateLimits, max: 300, timeWindow: '1 minute' });
+  const limit = (max: number, timeWindow = '1 minute') => ({ config: { rateLimit: cfg.rateLimits ? { max, timeWindow } : false as const } });
+
+  // Keep the exact bytes: the webhook signature covers them.
+  app.removeContentTypeParser('application/json');
+  app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (req, raw: Buffer, done) => {
+    if (req.url === '/webhooks/payments') return done(null, raw);
+    try { done(null, raw.length ? JSON.parse(raw.toString('utf8')) : {}); } catch { done(new UserError(400, 'invalid_json', 'The request body is not valid JSON.')); }
+  });
+
+  app.decorateRequest('user', null);
+  app.addHook('onRequest', async (req, reply) => {
+    reply.headers(securityHeaders);
+    if (req.url.startsWith('/api/')) reply.header('cache-control', 'no-store');
+    if (!['GET', 'HEAD'].includes(req.method) && req.url !== '/webhooks/payments' && req.headers.origin !== cfg.publicOrigin) {
+      throw new UserError(403, 'wrong_origin', 'This request did not come from the OUTBID site.');
+    }
+    if (/^\/(api|go|sandbox)\//.test(req.url)) req.user = await auth.sessionUser(db, req.cookies[cookieName]);
+  });
+  app.setErrorHandler((e: any, req, reply) => {
+    if (e instanceof UserError) return reply.code(e.status).send({ error: e.code, message: e.message, ...e.details });
+    if (e.validation) return reply.code(400).send({ error: 'invalid_input', message: `Check this field: ${e.validation[0]?.instancePath?.slice(1) || e.validation[0]?.params?.missingProperty || e.validation[0]?.params?.additionalProperty || 'request'}.` });
+    if (e.statusCode === 429) return reply.code(429).send({ error: 'too_many_requests', message: 'Too many attempts. Wait a minute and try again.' });
+    if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ error: 'bad_request', message: 'The request could not be read.' });
+    req.log.error(e);
+    if (!override.logger) console.error(e);
+    return reply.code(500).send({ error: 'server_error', message: 'Something failed on our side. Nothing was changed; try again.' });
+  });
+
+  const requireUser = async (req: FastifyRequest) => { if (!req.user) throw new UserError(401, 'login_required', 'Log in to continue.'); };
+  const requireAdmin = async (req: FastifyRequest) => { if (!req.user?.is_admin) throw notFound('Page'); };
+  const setSession = (reply: FastifyReply, token: string) =>
+    reply.setCookie(cookieName, token, { path: '/', httpOnly: true, sameSite: 'lax', secure, maxAge: auth.SESSION_DAYS * 86_400 });
+
+  // --- Public ---
+  app.get('/healthz', async () => ({ ok: true }));
+  app.get('/readyz', async () => { await db.query('select 1 from auction_state'); return { ok: true }; });
+  app.get('/api/config', async () => ({ ...publicConfig(cfg), categories: Object.fromEntries(CATEGORY_IDS.map((id) => [id, TAXONOMY[id]!.label])) }));
+  app.get('/api/live', async () => liveSnapshot(db, cfg.paymentsMode));
+  app.get('/api/live/stream', async (req, reply) => {
+    if (!(await live.add(reply.raw, req.ip, securityHeaders))) throw new UserError(503, 'streams_full', 'Live updates are busy.');
+    return reply.hijack();
+  });
+  app.get('/api/stats', async () => publicStats(db, cfg));
+  app.get('/api/activity', async () => ({ events: await recentActivity(db, 20) }));
+  app.get('/api/archive', { schema: { querystring: { type: 'object', properties: { before: { type: 'string', pattern: '^\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z_[0-9a-f-]{36}$' } } } } },
+    async (req) => archive(db, (req.query as { before?: string }).before ?? null));
+  app.get('/api/search', { ...limit(60), schema: { querystring: { type: 'object', required: ['q'], properties: { q: str(1, 120) } } } }, async (req) => {
+    const now = await clock(db);
+    const { categories, results } = await searchBusinesses(db, ai, (req.query as { q: string }).q, now);
+    return {
+      serverTime: now, categories,
+      results: results.map((r) => ({ id: r.id, name: r.name, host: new URL(r.url).hostname.replace(/^www\./, ''), description: r.description, categories: r.categories, bidCents: r.eligible_cents, expiresAt: r.expires_at, sponsored: true })),
+    };
+  });
+  app.post('/api/pageview', { ...limit(120), schema: body({}) }, async (req, reply) => {
+    await recordPageview(db, cfg.siteTimezone, req.ip, req.headers['user-agent']);
+    return reply.code(204).send();
+  });
+  app.get('/go/:id', { ...limit(60), schema: { params: idParam, querystring: { type: 'object', properties: { from: { enum: ['leaderboard', 'hero', 'search'] } } } } }, async (req, reply) => {
+    const url = await recordClick(db, cfg.siteTimezone, {
+      campaignId: (req.params as { id: string }).id, placement: ((req.query as { from?: Placement }).from ?? 'leaderboard'),
+      ip: req.ip, ua: req.headers['user-agent'], viewerId: req.user?.id,
+      prefetch: /prefetch|preview/i.test(`${req.headers['sec-purpose'] ?? ''}${req.headers.purpose ?? ''}`),
+    });
+    return reply.header('cache-control', 'no-store').redirect(url ?? '/?ended=1#leaderboard', 302);
+  });
+
+  // --- Accounts ---
+  const credentials = body({ email: { type: 'string', maxLength: 254, pattern: '^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$' }, password: str(10, 200) });
+  const sendVerification = async (id: string, email: string) => {
+    const link = `${cfg.publicOrigin}/api/verify-email?token=${await auth.createEmailToken(db, id)}`;
+    await mailer.send(email, 'Confirm your email for OUTBID', `Open this link within 24 hours to receive campaign emails:\n${link}\n\nIf you did not create an OUTBID account, ignore this message.`);
+  };
+  app.post('/api/register', { ...limit(10), schema: credentials }, async (req, reply) => {
+    const { email, password } = req.body as { email: string; password: string };
+    const { id, token } = await auth.register(db, email, password);
+    await sendVerification(id, email.trim()).catch((e: Error) => console.error('verification email failed', e.message));
+    setSession(reply, token);
+    return { ok: true };
+  });
+  app.post('/api/login', { ...limit(10), schema: credentials }, async (req, reply) => {
+    const { email, password } = req.body as { email: string; password: string };
+    setSession(reply, await auth.login(db, email, password));
+    return { ok: true };
+  });
+  app.post('/api/logout', { schema: body({}) }, async (req, reply) => {
+    const t = req.cookies[cookieName];
+    if (t) await auth.logout(db, t);
+    reply.clearCookie(cookieName, { path: '/', secure });
+    return { ok: true };
+  });
+  app.get('/api/verify-email', { ...limit(20), schema: { querystring: { type: 'object', required: ['token'], properties: { token: str(20, 100) } } } }, async (req, reply) =>
+    reply.redirect(`/advertise?email=${(await auth.verifyEmail(db, (req.query as { token: string }).token)) ? 'verified' : 'expired'}`, 302));
+  app.post('/api/verify-email/resend', { ...limit(3, '10 minutes'), preHandler: requireUser, schema: body({}) }, async (req) => {
+    if (!req.user!.email_verified_at) await sendVerification(req.user!.id, req.user!.email);
+    return { ok: true };
+  });
+
+  // --- Advertisers. Every query is scoped by the session's own advertiser id. ---
+  app.get('/api/me', { preHandler: requireUser }, async (req) => {
+    const u = req.user!;
+    const now = await clock(db);
+    const rows = await ranking(db, now);
+    const businesses = (await db.query('select id, name, url, description, ad_status, categories, review_note from businesses where advertiser_id = $1 order by created_at', [u.id])).rows;
+    const campaigns = (await db.query(
+      `select c.id, c.business_id, c.status, c.end_reason, c.activated_at, c.expires_at, c.initial_bid_cents, c.additional_cents, c.eligible_cents, c.best_position,
+              (select count(*) from clicks k where k.campaign_id = c.id and k.valid) as valid_clicks
+         from campaigns c join businesses b on b.id = c.business_id where b.advertiser_id = $1 and c.status not in ('pending_payment','cancelled') order by c.created_at desc limit 50`, [u.id])).rows;
+    const payments = (await db.query(
+      `select id, campaign_id, kind, amount_cents, status, target, fallback, refund_reason, refunded_cents, disputed_cents, confirmed_at, created_at
+         from payments where advertiser_id = $1 and status not in ('created','abandoned') order by created_at desc limit 50`, [u.id])).rows;
+    const notifications = (await db.query('select id, type, subject, body, created_at from notifications where advertiser_id = $1 order by id desc limit 30', [u.id])).rows;
+    return {
+      serverTime: now, email: u.email, emailVerified: Boolean(u.email_verified_at), isAdmin: u.is_admin,
+      preferences: { bidding: u.notify_bidding, service: u.notify_service },
+      minimumWinningCents: minimumWinningBid(rows), leadingBidCents: rows[0]?.eligible_cents ?? null,
+      businesses,
+      campaigns: campaigns.map((c) => {
+        const r = rows.find((x) => x.id === c.id);
+        return { ...c, status: c.status === 'active' && !r ? 'expired' : c.status, position: r?.position ?? null, toFirstCents: r ? amountToFirst(rows, c.id) : null };
+      }),
+      payments, notifications,
+    };
+  });
+  const businessBody = body({ name: str(2, 80), url: str(4, 500), description: str(10, 200) });
+  app.post('/api/businesses', { ...limit(10), preHandler: requireUser, schema: businessBody }, async (req) => {
+    const b = req.body as { name: string; url: string; description: string };
+    let url: string;
+    try { url = parseWebsite(b.url); } catch (e) { throw new UserError(400, 'invalid_website', (e as Error).message); }
+    return tx(db, async (c) => {
+      await c.query('select 1 from advertisers where id = $1 for update', [req.user!.id]);
+      const { rows: [{ n }] } = await c.query('select count(*) as n from businesses where advertiser_id = $1', [req.user!.id]);
+      if (n >= 20) throw new UserError(409, 'too_many_businesses', 'An account can hold at most 20 businesses.');
+      const name = b.name.trim(), description = b.description.trim();
+      if (name.length < 2 || description.length < 10) throw new UserError(400, 'invalid_input', 'Fill in the business name and a description of at least 10 characters.');
+      return (await c.query('insert into businesses (advertiser_id, name, url, description) values ($1,$2,$3,$4) returning id', [req.user!.id, name, url, description])).rows[0];
+    });
+  });
+  app.post('/api/bids', {
+    ...limit(20), preHandler: requireUser,
+    schema: body({
+      businessId: uuid, kind: { enum: ['initial', 'topup'] }, amountCents: { type: 'integer' }, target: { enum: ['first', 'any'] },
+      fallback: { enum: ['keep', 'refund'] }, acceptTerms: { const: true }, termsVersion: str(1, 40), idempotencyKey: str(8, 100),
+    }),
+  }, async (req) => createBid(db, provider, req.user!.id, req.body as any));
+  app.post('/api/campaigns/:id/cancel', { preHandler: requireUser, schema: { params: idParam, ...body({}) } }, async (req) => {
+    await cancelHeldCampaign(db, req.user!.id, (req.params as { id: string }).id);
+    return { ok: true };
+  });
+  app.post('/api/preferences', { preHandler: requireUser, schema: body({ bidding: { type: 'boolean' }, service: { type: 'boolean' } }) }, async (req) => {
+    const p = req.body as { bidding: boolean; service: boolean };
+    await db.query('update advertisers set notify_bidding = $2, notify_service = $3 where id = $1', [req.user!.id, p.bidding, p.service]);
+    return { ok: true };
+  });
+
+  // --- Admin ---
+  app.get('/api/admin/overview', { preHandler: requireAdmin }, async () => ({
+    pending: (await db.query(
+      `select * from (select b.id, b.name, b.url, b.description, b.suggested_categories, b.classified_by, b.created_at, a.email,
+              (select p.amount_cents from payments p join campaigns c on c.id = p.campaign_id where c.business_id = b.id and p.status = 'held' limit 1) as held_cents
+         from businesses b join advertisers a on a.id = b.advertiser_id where b.ad_status = 'pending') q order by held_cents is null, created_at limit 100`)).rows,
+    approved: (await db.query(`select id, name, url, categories from businesses where ad_status = 'approved' order by reviewed_at desc limit 100`)).rows,
+    refunds: (await db.query(
+      `select p.id, b.name, p.amount_cents, p.status, p.refund_reason, p.refund_attempts, p.refund_error, p.confirmed_at
+         from payments p join campaigns c on c.id = p.campaign_id join businesses b on b.id = c.business_id
+        where p.status in ('refund_due','refund_sent','refund_failed') order by p.confirmed_at limit 100`)).rows,
+  }));
+  app.post('/api/admin/businesses/:id/review', {
+    preHandler: requireAdmin,
+    schema: { params: idParam, ...body({ decision: { enum: ['approve', 'reject', 'suspend'] }, categories: { type: 'array', maxItems: 3, uniqueItems: true, items: { enum: CATEGORY_IDS } }, note: { type: 'string', maxLength: 500 } }) },
+  }, async (req) => {
+    const r = req.body as { decision: 'approve' | 'reject' | 'suspend'; categories: string[]; note: string };
+    req.log.info({ admin: req.user!.id, business: (req.params as { id: string }).id, decision: r.decision }, 'advertisement reviewed');
+    return { status: await reviewAd(db, (req.params as { id: string }).id, r.decision, r.categories, r.note.trim()) };
+  });
+
+  // --- Payment provider events ---
+  app.post('/webhooks/payments', { config: { rateLimit: false } }, async (req, reply) => {
+    let event;
+    try { event = provider.verify(req.body as Buffer, String(req.headers['stripe-signature'] ?? '')); } catch { return reply.code(400).send({ error: 'bad_signature' }); }
+    if (cfg.paymentsMode !== 'sandbox' && event.livemode !== (cfg.paymentsMode === 'stripe_live')) return reply.code(400).send({ error: 'wrong_mode' });
+    const outcome = await handleWebhook(db, provider.name, event);
+    req.log.info({ event: event.id, type: event.type, outcome }, 'payment event');
+    return { outcome };
+  });
+
+  if (sandbox) {
+    sandbox.deliver = async (payload, signature) => {
+      const r = await app.inject({ method: 'POST', url: '/webhooks/payments', headers: { 'content-type': 'application/json', 'stripe-signature': signature }, payload });
+      if (r.statusCode !== 200) throw new Error(`webhook answered ${r.statusCode}`);
+    };
+    const open = async (req: FastifyRequest, session: string) => {
+      const p = (await db.query('select id, kind, amount_cents, status from payments where checkout_session_id = $1 and advertiser_id = $2', [session, req.user!.id])).rows[0];
+      if (!p) throw notFound('Checkout');
+      return { ...p, open: p.status === 'created' && !sandbox.isExpired(session) };
+    };
+    const q = { type: 'object', required: ['session'], properties: { session: str(10, 100) } };
+    app.get('/api/sandbox/checkout', { preHandler: requireUser, schema: { querystring: q } }, async (req) => open(req, (req.query as { session: string }).session));
+    app.post('/api/sandbox/checkout', { preHandler: requireUser, schema: { querystring: q, ...body({ action: { enum: ['pay', 'cancel'] } }) } }, async (req) => {
+      const p = await open(req, (req.query as { session: string }).session);
+      if (!p.open) throw new UserError(409, 'checkout_closed', 'This checkout is closed. No payment was taken.');
+      if ((req.body as { action: string }).action === 'pay') await sandbox.send('checkout.session.completed', sandbox.paid(p.id, p.amount_cents));
+      else await sandbox.send('checkout.session.expired', { metadata: { payment_id: p.id } });
+      return { ok: true };
+    });
+  }
+
+  // --- Pages ---
+  await app.register(fastifyStatic, { root: fileURLToPath(new URL('../public/', import.meta.url)), extensions: ['html'], cacheControl: true, maxAge: cfg.production ? '5m' : 0 });
+  app.setNotFoundHandler((req, reply) => (req.url.startsWith('/api/')
+    ? reply.code(404).send({ error: 'not_found', message: 'Not found.' }) : reply.code(404).type('text/plain').send('Page not found.')));
+
+  app.addHook('preClose', async () => { worker.stop(); await live.stop(); }); // open streams would otherwise hold the server open
+  app.addHook('onClose', async () => { await db.end(); });
+  return { app, db, worker, live, sandbox, provider, termsVersion: TERMS_VERSION };
+}

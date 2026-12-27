@@ -1,0 +1,33 @@
+{
+  "name": "outbid",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "migrate": "node src/cli.ts migrate",
+    "make-admin": "node src/cli.ts make-admin",
+    "typecheck": "tsc --noEmit && for f in public/js/*.js; do node --check \"$f\" || exit 1; done",
+    "test": "node --test --test-reporter=dot 'test/*.test.ts'",
+    "test:e2e": "node --test 'test/e2e/*.test.ts'"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@fastify/cookie": "^11.1.6",
+    "@fastify/rate-limit": "^11.3.1",
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.10",
+    "nodemailer": "^11.4.1",
+    "pg": "^8.23.1",
+    "stripe": "^23.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.1.2"
+  }
+}
