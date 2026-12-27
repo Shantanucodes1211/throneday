@@ -2,6 +2,7 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
+import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import type { Config } from './config.ts';
 import { MAX_PAYMENT_CENTS, TERMS_VERSION } from './config.ts';
@@ -55,7 +56,22 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   };
 
   await app.register(cookie);
-  await app.register(rateLimit, { global: cfg.rateLimits, max: 300, timeWindow: '1 minute' });
+  /** The visitor's own address: from the platform's header if one is configured, else from the connection. */
+  const clientIp = (req: FastifyRequest) => {
+    const reported = cfg.clientIpHeader && req.headers[cfg.clientIpHeader];
+    return typeof reported === 'string' && isIP(reported) ? reported : req.ip;
+  };
+  /** One household or server owns a whole IPv6 /64, so that counts as one address. */
+  const network = (req: FastifyRequest) => {
+    const ip = clientIp(req);
+    if (isIP(ip) !== 6 || ip.includes('.')) return ip;
+    const [head, tail] = ip.split('::') as [string, string | undefined];
+    const left = head ? head.split(':') : [];
+    const right = tail ? tail.split(':') : [];
+    const full = tail === undefined ? left : [...left, ...Array(8 - left.length - right.length).fill('0'), ...right];
+    return `${full.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
+  };
+  await app.register(rateLimit, { global: cfg.rateLimits, max: 300, timeWindow: '1 minute', keyGenerator: network });
   const limit = (max: number, timeWindow = '1 minute') => ({ config: { rateLimit: cfg.rateLimits ? { max, timeWindow } : false as const } });
 
   // Keep the exact bytes: the webhook signature covers them.
@@ -98,7 +114,7 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   app.get('/api/config', async () => ({ ...publicConfig(cfg), categories: Object.fromEntries(CATEGORY_IDS.map((id) => [id, TAXONOMY[id]!.label])) }));
   app.get('/api/live', async () => liveSnapshot(db, cfg.paymentsMode, cfg.siteTimezone));
   app.get('/api/live/stream', async (req, reply) => {
-    if (!(await live.add(reply.raw, req.ip, securityHeaders))) throw new UserError(503, 'streams_full', 'Live updates are busy.');
+    if (!(await live.add(reply.raw, network(req), securityHeaders))) throw new UserError(503, 'streams_full', 'Live updates are busy.');
     return reply.hijack();
   });
   app.get('/api/stats', async () => publicStats(db, cfg));
@@ -114,13 +130,13 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
     };
   });
   app.post('/api/pageview', { ...limit(120), schema: body({}) }, async (req, reply) => {
-    await recordPageview(db, cfg.siteTimezone, req.ip, req.headers['user-agent']);
+    await recordPageview(db, cfg.siteTimezone, network(req), req.headers['user-agent']);
     return reply.code(204).send();
   });
   app.get('/go/:id', { ...limit(60), schema: { params: idParam, querystring: { type: 'object', properties: { from: { enum: ['leaderboard', 'hero', 'search'] } } } } }, async (req, reply) => {
     const url = await recordClick(db, cfg.siteTimezone, {
       campaignId: (req.params as { id: string }).id, placement: ((req.query as { from?: Placement }).from ?? 'leaderboard'),
-      ip: req.ip, ua: req.headers['user-agent'], viewerId: req.user?.id,
+      ip: network(req), ua: req.headers['user-agent'], viewerId: req.user?.id,
       prefetch: /prefetch|preview/i.test(`${req.headers['sec-purpose'] ?? ''}${req.headers.purpose ?? ''}`),
     });
     return reply.header('cache-control', 'no-store').redirect(url ?? '/?ended=1', 302);
@@ -132,9 +148,12 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
     const link = `${cfg.publicOrigin}/api/verify-email?token=${await auth.createEmailToken(db, id)}`;
     await mailer.send(email, 'Confirm your email for Throneday', `Open this link within 24 hours to receive campaign emails:\n${link}\n\nIf you did not create an Throneday account, ignore this message.`);
   };
-  app.post('/api/register', { ...limit(10), schema: credentials }, async (req, reply) => {
-    const { email, password } = req.body as { email: string; password: string };
+  app.post('/api/register', { ...limit(10), schema: { body: { ...credentials.body, properties: { ...credentials.body.properties, code: { type: 'string', maxLength: 200 } } } } }, async (req, reply) => {
+    const { email, password, code } = req.body as { email: string; password: string; code?: string };
+    // Only administrators need an account, so on a deployed site only someone with its setup code can make one.
+    if (cfg.adminSetupCode && !auth.codeMatches(code ?? '', cfg.adminSetupCode)) throw new UserError(403, 'setup_refused', 'Enter the setup code. In Render, open Environment and copy the value of ADMIN_SETUP_CODE.');
     const { id, token } = await auth.register(db, email, password);
+    if (cfg.adminSetupCode) await auth.claimAdmin(db, id, code!, cfg.adminSetupCode);
     await sendVerification(id, email.trim()).catch((e: Error) => console.error('verification email failed', e.message));
     setSession(reply, token);
     return { ok: true };
@@ -175,8 +194,8 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
               (select count(*) from clicks k where k.campaign_id = c.id and k.valid) as valid_clicks
          from campaigns c where c.business_id = any($1) and c.status not in ('pending_payment','cancelled') order by c.day desc, c.created_at desc limit 60`, [businesses.map((b) => b.id)])).rows;
     const payments = (await db.query(
-      `select p.id, p.campaign_id, c.day, p.kind, p.amount_cents, p.status, p.refunded_cents, p.disputed_cents, p.confirmed_at
-         from payments p join campaigns c on c.id = p.campaign_id where p.advertiser_id = $1 and p.status not in ('created','abandoned') order by p.created_at desc limit 50`, [u.id])).rows;
+      `select p.id, p.campaign_id, c.day, p.kind, p.amount_cents, p.status, p.refunded_cents, p.disputed_cents, p.confirmed_at, p.provider = $2 and p.provider <> 'sandbox' as invoice
+         from payments p join campaigns c on c.id = p.campaign_id where p.advertiser_id = $1 and p.status not in ('created','abandoned') order by p.created_at desc limit 50`, [u.id, provider.name])).rows;
     const notifications = (await db.query('select id, type, subject, body, created_at from notifications where advertiser_id = $1 order by id desc limit 30', [u.id])).rows;
     return {
       serverTime: now, email: u.email, emailVerified: Boolean(u.email_verified_at), isAdmin: u.is_admin,
@@ -220,8 +239,9 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
     // After the #, so the key never reaches server logs or other websites.
     return { link: `${cfg.publicOrigin}/advertise#key=${await auth.createAccessKey(db, req.user!.id)}` };
   });
-  app.post('/api/private-link/open', { ...limit(10), schema: body({ key: str(20, 100) }) }, async (req, reply) => {
-    setSession(reply, await auth.useAccessKey(db, (req.body as { key: string }).key), auth.GUEST_DAYS);
+  app.post('/api/private-link/open', { ...limit(10), schema: body({ key: str(20, 100), replace: { type: 'boolean' } }, ['key']) }, async (req, reply) => {
+    const { key, replace } = req.body as { key: string; replace?: boolean };
+    setSession(reply, await auth.useAccessKey(db, key, req.user, replace ?? false), auth.GUEST_DAYS);
     return { ok: true };
   });
   const details = { name: str(2, 80), description: str(10, 200) };
@@ -237,6 +257,13 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
       fallback: { enum: ['keep', 'refund'] }, acceptTerms: { const: true }, termsVersion: str(1, 40), idempotencyKey: str(8, 100),
     }),
   }, async (req) => createBid(db, provider, cfg.siteTimezone, req.user!.id, req.body as any));
+  app.get('/api/payments/:id/invoice', { ...limit(20), preHandler: requireUser, schema: { params: idParam } }, async (req, reply) => {
+    const p = (await db.query(`select checkout_session_id from payments where id = $1 and (advertiser_id = $2 or $3) and confirmed_at is not null and provider = $4`,
+      [(req.params as { id: string }).id, req.user!.id, req.user!.is_admin, provider.name])).rows[0];
+    const url = p?.checkout_session_id && (await provider.invoiceUrl(p.checkout_session_id));
+    if (!url) throw notFound('Invoice');
+    return reply.redirect(url, 302);
+  });
   app.post('/api/preferences', { preHandler: requireUser, schema: body({ bidding: { type: 'boolean' }, service: { type: 'boolean' } }) }, async (req) => {
     const p = req.body as { bidding: boolean; service: boolean };
     await db.query('update advertisers set notify_bidding = $2, notify_service = $3 where id = $1', [req.user!.id, p.bidding, p.service]);
@@ -255,9 +282,9 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
          from businesses b join advertisers a on a.id = b.advertiser_id where b.ad_status = 'pending') q where held_cents is not null order by created_at limit 100`)).rows,
     approved: (await db.query(`select id, name, url, description, categories from businesses where ad_status = 'approved' order by reviewed_at desc limit 100`)).rows,
     payments: (await db.query(
-      `select p.id, b.name, b.url, c.day, p.kind, p.amount_cents, p.status, p.refunded_cents, p.disputed_cents, p.confirmed_at
+      `select p.id, b.name, b.url, c.day, p.kind, p.amount_cents, p.status, p.refunded_cents, p.disputed_cents, p.confirmed_at, p.provider = $1 and p.provider <> 'sandbox' as invoice
          from payments p join campaigns c on c.id = p.campaign_id join businesses b on b.id = c.business_id
-        where p.confirmed_at is not null order by p.confirmed_at desc limit 100`)).rows,
+        where p.confirmed_at is not null order by p.confirmed_at desc limit 100`, [provider.name])).rows,
     refunds: (await db.query(
       `select p.id, b.name, p.amount_cents, p.status, p.refund_reason, p.refund_attempts, p.refund_error, p.confirmed_at
          from payments p join campaigns c on c.id = p.campaign_id join businesses b on b.id = c.business_id

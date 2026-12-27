@@ -21,8 +21,9 @@ const decoy = hashPassword(randomBytes(16).toString('hex')); // an unknown email
  * Makes this account an administrator. Whoever can read the deployment's settings already controls the site,
  * so the code keeps working: it is also the way back in when an administrator is locked out.
  */
+export const codeMatches = (code: string, expected: string | null) => expected !== null && timingSafeEqual(sha(code.trim()), sha(expected));
 export async function claimAdmin(db: Db, advertiserId: string, code: string, expected: string | null) {
-  const ok = expected !== null && timingSafeEqual(sha(code), sha(expected));
+  const ok = codeMatches(code, expected);
   const done = ok && (await db.query('update advertisers set is_admin = true where id = $1 and password_hash is not null', [advertiserId])).rowCount;
   if (!done) throw new UserError(403, 'setup_refused', 'That code is not right. In Render, open Environment and copy the value of ADMIN_SETUP_CODE with its copy button.');
 }
@@ -58,9 +59,14 @@ export async function createAccessKey(db: Db, advertiserId: string) {
   await db.query('delete from access_keys where advertiser_id = $1 and token_hash not in (select token_hash from access_keys where advertiser_id = $1 order by created_at desc limit 5)', [advertiserId]);
   return key;
 }
-export async function useAccessKey(db: Db, key: string) {
+export async function useAccessKey(db: Db, key: string, current: User | null, replace: boolean) {
   const r = (await db.query('select a.id from access_keys k join advertisers a on a.id = k.advertiser_id where k.token_hash = $1 and a.password_hash is null', [sha(key)])).rows[0];
   if (!r) throw new UserError(404, 'bad_link', 'This private link does not work. It may have been replaced by a newer one.');
+  // Someone else's link must not quietly swap the page this browser belongs to.
+  if (current && current.id !== r.id && !replace) {
+    const inUse = current.email || (await db.query('select 1 from payments where advertiser_id = $1 and confirmed_at is not null limit 1', [current.id])).rowCount;
+    if (inUse) throw new UserError(409, 'already_in_use', 'This browser already belongs to another page with bids. Opening the link replaces it.');
+  }
   return startSession(db, r.id, GUEST_DAYS);
 }
 

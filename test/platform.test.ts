@@ -117,6 +117,27 @@ describe('traffic', () => {
     w.goTo('2027-01-11T23:01:00Z'); await view('1.1.1.1');
     assert.deepEqual((await w.db.query('select day from daily_traffic order by day')).rows.map((r) => r.day), ['2027-01-11', '2027-01-12']);
   });
+  it('one address cannot pose as many visitors or clicks by changing browsers', async () => {
+    const a = await w.business('Alpha'); await w.pay(a, 50);
+    for (let i = 0; i < 30; i++) await view('1.1.1.1', `${UA} v${i}`);
+    assert.equal((await visitors()).today, 20);
+    await view('1.1.1.1', `${UA} v3`); await view('2.2.2.2');
+    assert.equal((await visitors()).today, 21);
+    w.goTo('2027-01-12T09:00:00Z');
+    const id = (await w.campaign(a)).id;
+    for (let i = 0; i < 9; i++) await w.call('GET', `/go/${id}`, '', undefined, { 'user-agent': `${UA} v${i}` });
+    assert.equal((await w.call('GET', '/api/stats')).json.lifetime.validClicks, 5);
+  });
+  it('uses the platform header for the address, so shared proxies do not mix visitors up', async () => {
+    await w.close(); w = await world({ env: { RENDER: 'true', RATE_LIMITS: 'on' } });
+    const from = (ip: string, proxy: string) => w.call('POST', '/api/pageview', '', {}, { 'cf-connecting-ip': ip, 'x-forwarded-for': proxy });
+    for (const proxy of ['10.0.0.1', '10.0.0.2', '10.0.0.3']) await from('5.5.5.5', proxy);
+    await from('6.6.6.6', '10.0.0.1');
+    await from('2001:db8:1:2::1', '10.0.0.1'); await from('2001:db8:1:2:aaaa::9', '10.0.0.1');
+    assert.equal((await visitors()).today, 3);
+    const left = async (ip: string) => Number((await from(ip, '10.0.0.9')).headers['x-ratelimit-remaining']);
+    assert.deepEqual([await left('7.7.7.7'), await left('7.7.7.7'), await left('8.8.4.4')], [119, 118, 119]);
+  });
   it('a spoofed forwarding header does not invent visitors', async () => {
     for (let i = 0; i < 5; i++) await view(`9.9.9.${i}, 1.1.1.1`);
     assert.equal((await visitors()).today, 1);
@@ -176,6 +197,13 @@ describe('first administrator', () => {
     assert.equal((await w.call('GET', '/api/admin/overview', a.cookie)).status, 404);
     assert.equal((await claim(a.cookie, ' a-long-setup-code ')).status, 200);
     assert.equal((await w.call('GET', '/api/admin/overview', a.cookie)).status, 200);
+  });
+  it('lets nobody make an account on a deployed site without the code', async () => {
+    await w.close(); w = await world({ env: { ADMIN_SETUP_CODE: 'a-long-setup-code' } });
+    const reg = (code?: string) => w.call('POST', '/api/register', '', { email: 'new@x.dev', password: 'long enough one', ...(code ? { code } : {}) });
+    assert.equal((await reg()).status, 403); assert.equal((await reg('wrong')).status, 403);
+    const ok = await reg('a-long-setup-code');
+    assert.equal((await w.call('GET', '/api/admin/overview', String(ok.headers['set-cookie']).split(';')[0]!)).status, 200);
   });
   it('is switched off when no code is set', async () => {
     const a = await w.account();

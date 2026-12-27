@@ -84,10 +84,27 @@ describe('coming back without an account', () => {
     assert.equal((await w.call('POST', '/api/private-link', '')).status, 401);
     assert.ok(!JSON.stringify((await w.db.query('select * from access_keys')).rows).includes(key), 'only a hash is stored');
   });
+  it('does not let a stranger\'s link swap your page without asking', async () => {
+    const mine = await w.start('mine.com', 40); await w.paid(mine.json.paymentId, 40);
+    const theirs = await w.start('theirs.com', 20);
+    const key = (await w.call('POST', '/api/private-link', theirs.cookie)).json.link.split('#key=')[1];
+    for (const c of [mine.cookie, w.boss.cookie]) assert.equal((await w.call('POST', '/api/private-link/open', c, { key })).json.error, 'already_in_use');
+    assert.equal((await w.call('POST', '/api/private-link/open', mine.cookie, { key, replace: true })).status, 200);
+  });
+  it('forgets links that were never paid after a week, and keeps everything that was', async () => {
+    await w.start('never.com', 40);
+    const p = await w.start('paid.com', 20); await w.paid(p.json.paymentId, 20);
+    const count = async (t: string) => (await w.db.query(`select count(*) as n from ${t}`)).rows[0].n;
+    await w.worker.runOnce();
+    assert.equal(await count('businesses'), 2);
+    w.advance(9 * 86_400_000);
+    await w.worker.runOnce();
+    assert.deepEqual([await count('businesses'), await count('payments'), await count('campaigns')], [1, 1, 1]);
+    assert.equal((await me(p.cookie)).payments.length, 1);
+  });
   it('never opens or creates an administrator', async () => {
     assert.equal((await w.call('POST', '/api/private-link', w.boss.cookie)).status, 409);
     await w.close(); w = await world({ env: { ADMIN_SETUP_CODE: 'a-long-setup-code' } });
-    await w.db.query('update advertisers set is_admin = false');
     const s = await w.start('kiln.com', 40);
     assert.equal((await w.call('POST', '/api/admin/claim', s.cookie, { code: 'a-long-setup-code' })).status, 403);
     assert.equal((await w.call('GET', '/api/admin/overview', s.cookie)).status, 401);

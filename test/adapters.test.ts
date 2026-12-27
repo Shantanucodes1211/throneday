@@ -21,9 +21,9 @@ async function standIn(answer: (path: string) => object) {
 }
 
 it('opens Stripe checkouts and refunds with the right money, metadata and idempotency keys', async () => {
-  const s = await standIn((p) => (p.includes('checkout') ? { id: 'cs_1', url: 'https://checkout.stripe.com/x' } : { id: 're_1' }));
+  const s = await standIn((p) => (p.includes('checkout') ? { id: 'cs_1', url: 'https://checkout.stripe.com/x', invoice: p.includes('expand') ? { id: 'in_1', hosted_invoice_url: 'https://invoice.stripe.com/i/1' } : 'in_1' } : { id: 're_1', amount: 6000 }));
   try {
-    const cfg = loadConfig({ PAYMENTS_MODE: 'stripe_test', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_x', PUBLIC_ORIGIN: 'https://throneday.example' });
+    const cfg = loadConfig({ PAYMENTS_MODE: 'stripe_test', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_x', PUBLIC_ORIGIN: 'https://throneday.example', INVOICE_FOOTER: 'VAT note' });
     const p = stripeProvider(cfg, { host: '127.0.0.1', port: s.port, protocol: 'http' });
     assert.deepEqual(await p.createCheckout({ paymentId: 'pay-1', amountCents: 6000, description: 'Bid' }), { sessionId: 'cs_1', url: 'https://checkout.stripe.com/x' });
     const f = new URLSearchParams(s.seen[0]!.body);
@@ -36,6 +36,14 @@ it('opens Stripe checkouts and refunds with the right money, metadata and idempo
     assert.equal(s.seen[0]!.headers['idempotency-key'], 'checkout:pay-1');
     assert.equal(await p.refund({ paymentId: 'pay-1', paymentIntent: 'pi_1', amountCents: 6000 }), 're_1');
     assert.equal(s.seen[1]!.headers['idempotency-key'], 'refund:pay-1');
+    assert.deepEqual([f.get('invoice_creation[enabled]'), f.get('invoice_creation[invoice_data][footer]'), f.get('billing_address_collection')], ['true', 'VAT note', 'auto']);
+    await p.createCheckout({ paymentId: 'pay-2', amountCents: 25100, description: 'Bid' });
+    assert.equal(new URLSearchParams(s.seen[2]!.body).get('billing_address_collection'), 'required', 'larger invoices need an address');
+    assert.equal(await p.invoiceUrl('cs_1'), 'https://invoice.stripe.com/i/1');
+    s.seen.length = 0;
+    await p.refund({ paymentId: 'pay-1', paymentIntent: 'pi_1', amountCents: 6000, sessionId: 'cs_1' });
+    const note = new URLSearchParams(s.seen.find((x) => x.path.includes('credit_notes'))!.body);
+    assert.deepEqual([note.get('invoice'), note.get('amount'), note.get('refunds[0][refund]')], ['in_1', '6000', 're_1']);
     const body = JSON.stringify({ id: 'evt', object: 'event', type: 'x', data: { object: {} } });
     const sig = (secret: string, timestamp?: number) => new Stripe('sk_test_x').webhooks.generateTestHeaderString({ payload: body, secret, timestamp });
     assert.equal(p.verify(Buffer.from(body), sig('whsec_x')).id, 'evt');

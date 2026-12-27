@@ -10,14 +10,22 @@ async function visitorHash(q: Queryable, now: Date, tz: string, ip: string, ua: 
   const { rows: [{ day }] } = await q.query('select ($1::timestamptz at time zone $2)::date as day', [now, tz]);
   await q.query('insert into traffic_salts (day, salt) values ($1, $2) on conflict do nothing', [day, randomBytes(32)]);
   const { rows: [{ salt }] } = await q.query('select salt from traffic_salts where day = $1', [day]);
-  return { day: day as string, visitor: createHash('sha256').update(salt).update(ip).update('\0').update(ua).digest().subarray(0, 16) };
+  const hash = (...parts: string[]) => parts.reduce((h, p) => h.update(p).update('\0'), createHash('sha256').update(salt)).digest().subarray(0, 16);
+  return { day: day as string, visitor: hash(ip, ua), net: hash('net', ip) };
 }
+
+/** Offices and mobile networks share addresses, so allow some; a script inventing browsers gets no further. */
+const VISITORS_PER_ADDRESS = 20;
+const CLICKS_PER_ADDRESS = 5;
 
 export async function recordPageview(db: Db, tz: string, ip: string, ua: string | undefined): Promise<boolean> {
   if (isBot(ua)) return false;
   await tx(db, async (c) => {
-    const { day, visitor } = await visitorHash(c, await clock(c), tz, ip, ua!);
-    const isNew = (await c.query('insert into daily_visitors (day, visitor) values ($1, $2) on conflict do nothing', [day, visitor])).rowCount;
+    const { day, visitor, net } = await visitorHash(c, await clock(c), tz, ip, ua!);
+    await c.query('select pg_advisory_xact_lock(hashtextextended($1, 2))', [net.toString('hex')]);
+    const { rows: [seen] } = await c.query('select count(*) as n, coalesce(bool_or(visitor = $3), false) as known from daily_visitors where day = $1 and net = $2', [day, net, visitor]);
+    if (!seen.known && seen.n >= VISITORS_PER_ADDRESS) return;
+    const isNew = (await c.query('insert into daily_visitors (day, visitor, net) values ($1, $2, $3) on conflict do nothing', [day, visitor, net])).rowCount;
     await c.query(
       `insert into daily_traffic (day, visitors, pageviews) values ($1, $2, 1)
        on conflict (day) do update set visitors = daily_traffic.visitors + excluded.visitors, pageviews = daily_traffic.pageviews + 1`, [day, isNew]);
@@ -42,14 +50,15 @@ export async function recordClick(db: Db, tz: string, r: { campaignId: string; p
         where c.id = $1 and c.status = 'entered' and c.starts_at <= $2 and c.ends_at > $2`, [r.campaignId, now])).rows[0];
     if (!row) return null;
     if (r.prefetch) return row.url as string;
-    const { visitor } = await visitorHash(c, now, tz, r.ip, r.ua ?? '');
+    const { visitor, net } = await visitorHash(c, now, tz, r.ip, r.ua ?? '');
     let reason: string | null = isBot(r.ua) ? 'bot' : r.viewerId === row.advertiser_id ? 'own_ad' : null;
     if (!reason) {
-      await c.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`${r.campaignId}:${visitor.toString('hex')}`]);
+      await c.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`${r.campaignId}:${net.toString('hex')}`]);
       const repeat = await c.query(`select 1 from clicks where campaign_id = $1 and visitor = $2 and valid and at > $3::timestamptz - interval '30 minutes' limit 1`, [r.campaignId, visitor, now]);
       if (repeat.rowCount) reason = 'repeat';
+      else if ((await c.query(`select count(*) as n from clicks where campaign_id = $1 and net = $2 and valid and at > $3::timestamptz - interval '24 hours'`, [r.campaignId, net, now])).rows[0].n >= CLICKS_PER_ADDRESS) reason = 'too_many';
     }
-    await c.query('insert into clicks (campaign_id, placement, visitor, valid, invalid_reason, at) values ($1,$2,$3,$4,$5,$6)', [r.campaignId, r.placement, visitor, !reason, reason, now]);
+    await c.query('insert into clicks (campaign_id, placement, visitor, valid, invalid_reason, at, net) values ($1,$2,$3,$4,$5,$6,$7)', [r.campaignId, r.placement, visitor, !reason, reason, now, net]);
     return row.url as string;
   });
 }

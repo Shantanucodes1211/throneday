@@ -70,6 +70,13 @@ export function loadConfig(env: Record<string, string | undefined>) {
     host: env.HOST ?? '127.0.0.1',
     /** Number of trusted reverse proxies in front of the app; 0 means use the socket address. */
     trustProxyHops: Number(env.TRUST_PROXY_HOPS ?? 0),
+    /**
+     * Header in which the hosting platform reports the visitor's address. Only name one that outsiders cannot set.
+     * Render sits behind Cloudflare, which sets this one itself and refuses requests that try to supply it.
+     */
+    clientIpHeader: (env.CLIENT_IP_HEADER ?? (env.RENDER ? 'cf-connecting-ip' : '')).toLowerCase(),
+    /** Printed on every invoice, for example the small-business VAT note. */
+    invoiceFooter: env.INVOICE_FOOTER?.trim() ?? '',
     smtpUrl: env.SMTP_URL,
     mailFrom: env.MAIL_FROM ?? 'Throneday <no-reply@throneday.invalid>',
     aiMatching: env.AI_MATCHING === 'on',

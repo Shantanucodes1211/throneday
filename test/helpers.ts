@@ -44,7 +44,7 @@ export async function world(opts: { ai?: Classifier | null; env?: Record<string,
   let n = 0;
   async function account(isAdmin = false) {
     const email = `user${++n}@mail.test.dev`;
-    const r = await call('POST', '/api/register', '', { email, password: 'correct horse battery' });
+    const r = await call('POST', '/api/register', '', { email, password: 'correct horse battery', ...(cfg.adminSetupCode ? { code: cfg.adminSetupCode } : {}) });
     if (r.status !== 200) throw new Error(r.body);
     const cookie = String(r.headers['set-cookie']).split(';')[0]!;
     const id = (await db.query('update advertisers set is_admin = $2, email_verified_at = now() where email = $1 returning id', [email, isAdmin])).rows[0].id as string;

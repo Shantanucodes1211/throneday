@@ -128,7 +128,7 @@ function render() {
   const payments = me.payments.length > 0 && h('section', { class: 'panel' }, h('h2', {}, 'Payments'), h('div', { class: 'scroll' }, h('table', { class: 'data' },
     h('thead', {}, h('tr', {}, h('th', {}, 'Confirmed'), h('th', {}, 'Day'), h('th', {}, 'For'), h('th', { class: 'num' }, 'Amount'), h('th', {}, 'Status'))),
     h('tbody', {}, me.payments.map((p) => h('tr', {}, h('td', {}, p.confirmed_at ? when(p.confirmed_at) : ''), h('td', {}, dayName(p.day)), h('td', {}, p.kind === 'initial' ? 'Opening bid' : 'Added to bid'), h('td', { class: 'num' }, eur(p.amount_cents)),
-      h('td', {}, PAY[p.status], p.status === 'applied' && p.refunded_cents ? `, ${eur(p.refunded_cents)} refunded` : '', p.disputed_cents ? `, ${eur(p.disputed_cents)} disputed` : '')))))));
+      h('td', {}, PAY[p.status], p.status === 'applied' && p.refunded_cents ? `, ${eur(p.refunded_cents)} refunded` : '', p.disputed_cents ? `, ${eur(p.disputed_cents)} disputed` : '', p.invoice && h('span', {}, ' ', h('a', { href: `/api/payments/${p.id}/invoice`, target: '_blank', rel: 'noopener' }, 'Invoice')))))))));
   main.replaceChildren(title, notice,
     ...(me.email ? [h('p', {}, `Logged in as ${me.email}. `, me.isAdmin && h('a', { href: '/admin' }, 'Admin'), ' ', h('button', { class: 'btn quiet', type: 'button', onclick: async () => { await api('/api/logout', {}); stranger(); } }, 'Log out'))] : []),
     ...me.businesses.map(businessPanel), ...(me.businesses.length ? [] : [claimPanel('Bid for tomorrow')]),
@@ -141,7 +141,10 @@ async function load(rerender = true) {
 }
 
 if (privateKey) {
-  try { await api('/api/private-link/open', { key: privateKey }); } catch (e) { say(notice, e.message); }
+  try { await api('/api/private-link/open', { key: privateKey }); } catch (e) {
+    if (e.code !== 'already_in_use') say(notice, e.message);
+    else if (confirm(`${e.message} Continue only if you saved this link yourself.`)) await api('/api/private-link/open', { key: privateKey, replace: true }).catch((x) => say(notice, x.message));
+  }
 }
 if (params.get('email')) say(notice, params.get('email') === 'verified' ? 'Your email is confirmed.' : 'That link has expired or was already used. Send a new one under Notifications.', params.get('email') !== 'verified');
 if (params.get('checkout') === 'cancelled') say(notice, 'You cancelled, so nothing was charged.', false);

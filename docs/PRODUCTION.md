@@ -9,7 +9,7 @@ The server refuses to start with `PAYMENTS_MODE=stripe_live` until the first fou
 3. **Business sign-off.** Set `LIVE_PAYMENTS_AUTHORIZED_BY` and `LIVE_TERMS_REVIEWED_BY` to the people responsible.
 4. **HTTPS and hosting.** Production requires an `https://` `PUBLIC_ORIGIN`. Set `TRUST_PROXY_HOPS` to the exact number of proxies in front of the app; too high lets visitors fake their address.
 5. **Stripe has never been contacted.** Requests and signatures were tested against a local stand-in. Run the whole flow with `PAYMENTS_MODE=stripe_test` and real test keys, including a refund, a dispute and a delayed webhook. Point a webhook at `/webhooks/payments` with: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `refund.failed`, `charge.dispute.created`, `charge.dispute.closed`.
-6. **Tax and invoices.** VAT and invoices are not handled.
+6. **Tax and invoices.** Stripe creates an invoice for every payment and a credit note for every automatic refund. Seller name, address and tax number come from the Stripe account's settings, so fill those in. Set `INVOICE_FOOTER` to the VAT note your tax adviser gives you. No VAT is calculated: if you have to charge it, that still has to be built. Above EUR 250 the payer must enter an address; below it is optional. Stripe charges for invoices, so check its prices.
 7. **Privacy notice and legal notice.** Neither page exists. If `AI_MATCHING` is on, website text and unmatched searches go to Anthropic; say so.
 
 ## Unchecked ads
@@ -20,7 +20,6 @@ Ads publish themselves, so anyone who pays can put a link and its site's text on
 
 - Companies have no email on file, so rank changes only show on their page. Stripe can email payment receipts if you switch that on. A company that loses both its browser and its private link needs help by hand.
 - Password reset for administrators.
-- Cleaning up: links entered without paying leave small unused records behind.
 - Two-step login for administrators, and a stored log of their decisions (they are only in the server log).
 - Reconciliation. If Stripe gives up on a webhook after its retries, that payment has to be found by hand.
 - Alerts. Watch for refunds with status `refund_failed` or many attempts (shown in `/admin`), and for webhook errors.

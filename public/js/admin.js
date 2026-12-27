@@ -27,12 +27,14 @@ function signIn() {
   const out = h('div');
   const send = (path) => async () => {
     if (!f.reportValidity()) return;
-    try { await api(path, { email: f.email.value, password: f.password.value }); await load(); } catch (e) { out.replaceChildren(h('p', { class: 'msg bad', role: 'alert' }, e.message)); }
+    try { await api(path, { email: f.email.value, password: f.password.value, ...(path.endsWith('register') && f.code.value ? { code: f.code.value } : {}) }); await load(); } catch (e) { out.replaceChildren(h('p', { class: 'msg bad', role: 'alert' }, e.message)); }
   };
   const f = h('form', { class: 'panel narrow', onsubmit: (ev) => { ev.preventDefault(); send('/api/login')(); } }, h('h2', {}, 'Administrator login'),
     h('div', { class: 'field' }, h('label', {}, 'Email', h('input', { name: 'email', type: 'email', autocomplete: 'email', required: true }))),
     h('div', { class: 'field' }, h('label', {}, 'Password', h('input', { name: 'password', type: 'password', autocomplete: 'current-password', minLength: 10, required: true })), h('p', { class: 'note small' }, 'At least 10 characters.')),
-    h('div', { class: 'actions' }, h('button', { class: 'btn' }, 'Log in'), h('button', { class: 'btn quiet', type: 'button', onclick: send('/api/register') }, 'First time here: create the administrator login')), out);
+    h('details', { class: 'edit' }, h('summary', {}, 'First time here?'), h('div', { class: 'field' }, h('label', {}, 'Setup code', h('input', { name: 'code', type: 'password', autocomplete: 'off' })), h('p', { class: 'note small' }, 'In Render, open Environment and copy the value of ADMIN_SETUP_CODE.')),
+      h('button', { class: 'btn quiet', type: 'button', onclick: send('/api/register') }, 'Create the administrator login')),
+    h('div', { class: 'actions' }, h('button', { class: 'btn' }, 'Log in')), out);
   return f;
 }
 const STATUS = { held: 'Waiting for approval', applied: 'In the ranking', refund_due: 'Being returned', refund_sent: 'Being returned', refunded: 'Returned', refund_failed: 'Return failed, do it in Stripe' };
@@ -57,7 +59,7 @@ async function load() {
       ...d.pending.map(card),
       h('section', { class: 'panel scroll' }, h('h2', {}, 'Payments'), d.payments.length ? h('table', { class: 'data' }, h('thead', {}, h('tr', {}, ['Paid', 'Company', 'For', 'Amount', 'Status'].map((t) => h('th', {}, t)))),
         h('tbody', {}, d.payments.map((p) => h('tr', {}, h('td', {}, when(p.confirmed_at)), h('td', {}, p.name, h('br'), h('span', { class: 'note small' }, p.url)), h('td', {}, dayName(p.day)), h('td', {}, eur(p.amount_cents)),
-          h('td', {}, STATUS[p.status], p.status === 'applied' && p.refunded_cents ? `, ${eur(p.refunded_cents)} refunded` : '', p.disputed_cents ? `, ${eur(p.disputed_cents)} disputed` : ''))))) : h('p', {}, 'No payments yet. They show up here by themselves.')),
+          h('td', {}, STATUS[p.status], p.status === 'applied' && p.refunded_cents ? `, ${eur(p.refunded_cents)} refunded` : '', p.disputed_cents ? `, ${eur(p.disputed_cents)} disputed` : '', p.invoice && h('span', {}, ' ', h('a', { href: `/api/payments/${p.id}/invoice`, target: '_blank', rel: 'noopener' }, 'Invoice'))))))) : h('p', {}, 'No payments yet. They show up here by themselves.')),
       h('section', { class: 'panel scroll' }, h('h2', {}, 'Refunds in progress'), d.refunds.length ? h('table', { class: 'data' }, h('thead', {}, h('tr', {}, ['Business', 'Amount', 'Why', 'Status', 'Attempts', 'Last error'].map((t) => h('th', {}, t)))),
         h('tbody', {}, d.refunds.map((r) => h('tr', {}, [r.name, eur(r.amount_cents), REASON[r.refund_reason] ?? '', { refund_due: 'Queued', refund_sent: 'Sent', refund_failed: 'Failed, refund by hand' }[r.status], String(r.refund_attempts), r.refund_error ?? ''].map((t) => h('td', {}, t)))))) : h('p', {}, 'None.')),
       h('section', { class: 'panel' }, h('h2', {}, 'Companies'), ...(d.approved.length ? d.approved.map(company) : [h('p', {}, 'None yet.')])));

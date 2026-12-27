@@ -79,7 +79,7 @@ export async function createBid(db: Db, provider: PaymentProvider, tz: string, a
   // retry, because the provider deduplicates on the payment id.
   const session = await provider.createCheckout({
     paymentId: payment.id, amountCents: payment.amount_cents,
-    description: `Throneday ${payment.kind === 'initial' ? 'bid' : 'additional bid'} for ${dayName(r.day)}`,
+    description: `Throneday ${payment.kind === 'initial' ? 'bid' : 'additional bid'} for ${dayName(r.day)} ${r.day.slice(0, 4)}`,
   });
   await db.query('update payments set checkout_session_id = $2, checkout_url = $3 where id = $1', [payment.id, session.sessionId, session.url]);
   return { paymentId: payment.id as string, checkoutUrl: session.url };
@@ -332,6 +332,23 @@ export async function publishWaiting(db: Db) {
   for (const b of rows) await reviewAd(db, b.id, 'approve', b.suggested_categories.length ? b.suggested_categories : ['other'], '');
 }
 
+/** Removes what visitors left behind who entered a link and never paid. Nothing with a payment is touched. */
+export async function forgetUnpaid(db: Db) {
+  await tx(db, async (c) => {
+    const before = new Date((await lockAuction(c)).getTime() - 7 * 86_400_000);
+    const run = (sql: string) => c.query(sql, [before]);
+    await run(`delete from payments p using advertisers a where a.id = p.advertiser_id and a.password_hash is null
+                 and p.status in ('created','abandoned') and p.confirmed_at is null and p.refunded_cents = 0 and p.disputed_cents = 0 and p.created_at < $1`);
+    await run(`delete from campaigns c where c.status in ('pending_payment','cancelled') and c.created_at < $1
+                 and not exists (select 1 from payments where campaign_id = c.id) and not exists (select 1 from auction_events where campaign_id = c.id)`);
+    await run(`delete from businesses b where b.ad_status = 'pending' and b.auto_details and b.created_at < $1 and not exists (select 1 from campaigns where business_id = b.id)`);
+    await run(`delete from advertisers a where a.password_hash is null and a.created_at < $1
+                 and not exists (select 1 from payments where advertiser_id = a.id) and not exists (select 1 from businesses where advertiser_id = a.id)`);
+    await run('delete from sessions where expires_at < $1');
+    await run('delete from email_tokens where expires_at < $1');
+  });
+}
+
 /** Sends queued refunds. Leased, retried with backoff, and idempotent at the provider. */
 export async function processRefunds(db: Db, provider: PaymentProvider) {
   const due = await tx(db, async (c) => {
@@ -342,12 +359,12 @@ export async function processRefunds(db: Db, provider: PaymentProvider) {
           order by refund_next_attempt_at limit 10 for update skip locked)
        update payments p set refund_attempts = refund_attempts + 1,
               refund_next_attempt_at = $1::timestamptz + least(power(2, refund_attempts), 360) * interval '1 minute'
-         from due where p.id = due.id returning p.id, p.payment_intent, p.amount_cents, p.refunded_cents, p.refund_attempts`, [now, provider.name])).rows;
+         from due where p.id = due.id returning p.id, p.payment_intent, p.amount_cents, p.refunded_cents, p.refund_attempts, p.checkout_session_id`, [now, provider.name])).rows;
   });
   for (const p of due) {
     try {
       if (!p.payment_intent) throw new Error('no payment intent recorded');
-      const refundId = await provider.refund({ paymentId: p.id, paymentIntent: p.payment_intent, amountCents: p.amount_cents - p.refunded_cents });
+      const refundId = await provider.refund({ paymentId: p.id, paymentIntent: p.payment_intent, amountCents: p.amount_cents - p.refunded_cents, sessionId: p.checkout_session_id });
       await db.query(`update payments set status = 'refund_sent', refund_id = $2, refund_error = null where id = $1 and status = 'refund_due'`, [p.id, refundId]);
     } catch (e) {
       console.error('refund attempt failed', { payment: p.id, attempt: p.refund_attempts, error: (e as Error).message });

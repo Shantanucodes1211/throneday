@@ -4,7 +4,7 @@ import type { Config } from './config.ts';
 import type { PaymentProvider } from './provider.ts';
 import type { Mailer } from './mail.ts';
 import { announceDays, lockAuction, sendReminders } from './auction.ts';
-import { closeStaleCheckouts, processRefunds, publishWaiting, refundUnapproved } from './payments.ts';
+import { closeStaleCheckouts, forgetUnpaid, processRefunds, publishWaiting, refundUnapproved } from './payments.ts';
 import { deliverEmails } from './notifications.ts';
 import { classifyPending, type Classifier } from './matching.ts';
 import type { Site } from './sitefetch.ts';
@@ -27,7 +27,7 @@ export function createWorker(d: { db: Db; cfg: Config; provider: PaymentProvider
     ['refunds', () => processRefunds(d.db, d.provider)],
     ['email', () => deliverEmails(d.db, d.mailer, d.cfg.publicOrigin)],
     ['classification', () => classifyPending(d.db, d.ai, d.fetchPage)],
-    ['visitor cleanup', () => forgetVisitors(d.db, d.cfg.siteTimezone)],
+    ['cleanup', async () => { await forgetVisitors(d.db, d.cfg.siteTimezone); await forgetUnpaid(d.db); }],
   ];
   const timers = new Map<string, NodeJS.Timeout>();
   let stopped = false;
@@ -37,7 +37,7 @@ export function createWorker(d: { db: Db; cfg: Config; provider: PaymentProvider
       for (const [name, job] of jobs) {
         const loop = async () => {
           try { await job(); } catch (e) { console.error(`job "${name}" failed`, (e as Error).message); }
-          if (!stopped) timers.set(name, setTimeout(loop, name === 'visitor cleanup' ? 3_600_000 : everyMs));
+          if (!stopped) timers.set(name, setTimeout(loop, name === 'cleanup' ? 3_600_000 : everyMs));
         };
         void loop();
       }

@@ -2,18 +2,24 @@ import Stripe from 'stripe';
 import type { Config } from './config.ts';
 
 export type CheckoutRequest = { paymentId: string; amountCents: number; description: string };
-export type RefundRequest = { paymentId: string; paymentIntent: string; amountCents: number };
+export type RefundRequest = { paymentId: string; paymentIntent: string; amountCents: number; sessionId?: string | null };
 
 export interface PaymentProvider {
   name: string;
   createCheckout(r: CheckoutRequest): Promise<{ sessionId: string; url: string }>;
   expireCheckout(sessionId: string): Promise<void>;
   refund(r: RefundRequest): Promise<string>;
+  /** Where the payer can view and download the invoice, or null if there is none. */
+  invoiceUrl(sessionId: string): Promise<string | null>;
   /** Verifies the signature over the raw body and returns the event, or throws. */
   verify(rawBody: Buffer, signature: string): Stripe.Event;
 }
 
+/** Above this, a German invoice must name the customer and their address (section 33 UStDV). */
+const SMALL_INVOICE_CENTS = 25_000;
 const CHECKOUT_MINUTES = 31; // Stripe's minimum is 30
+
+const idOf = (x: string | { id: string } | null) => (typeof x === 'string' ? x : x?.id ?? null);
 
 export function stripeProvider(cfg: Config, options: Stripe.StripeConfig = {}): PaymentProvider {
   const stripe = new Stripe(cfg.stripeKey, { maxNetworkRetries: 2, timeout: 15_000, ...options });
@@ -29,6 +35,10 @@ export function stripeProvider(cfg: Config, options: Stripe.StripeConfig = {}): 
         metadata,
         payment_intent_data: { metadata },
         client_reference_id: r.paymentId,
+        // Stripe numbers, stores and shows the invoice; the seller's details come from the Stripe account.
+        invoice_creation: { enabled: true, invoice_data: { description: r.description, metadata, ...(cfg.invoiceFooter ? { footer: cfg.invoiceFooter } : {}) } },
+        tax_id_collection: { enabled: true }, // optional for the payer: company name and VAT number
+        billing_address_collection: r.amountCents > SMALL_INVOICE_CENTS ? 'required' : 'auto',
         expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_MINUTES * 60,
         success_url: `${cfg.publicOrigin}/advertise?checkout=done`,
         cancel_url: `${cfg.publicOrigin}/advertise?checkout=cancelled`,
@@ -42,7 +52,16 @@ export function stripeProvider(cfg: Config, options: Stripe.StripeConfig = {}): 
         // No amount: Stripe refunds whatever is left, which is right even if it received an unexpected sum.
         { payment_intent: r.paymentIntent, metadata: { payment_id: r.paymentId } },
         { idempotencyKey: `refund:${r.paymentId}` });
+      // An invoice that was refunded needs a correction. The money matters more, so a failure here is only reported.
+      try {
+        const invoice = r.sessionId ? idOf((await stripe.checkout.sessions.retrieve(r.sessionId)).invoice) : null;
+        if (invoice) await stripe.creditNotes.create({ invoice, amount: refund.amount, refunds: [{ refund: refund.id, amount_refunded: refund.amount }] }, { idempotencyKey: `credit:${r.paymentId}` });
+      } catch (e) { console.error('credit note not created, add it in Stripe', { payment: r.paymentId, error: (e as Error).message }); }
       return refund.id;
+    },
+    async invoiceUrl(sessionId) {
+      const { invoice } = await stripe.checkout.sessions.retrieve(sessionId, { expand: ['invoice'] });
+      return invoice && typeof invoice !== 'string' ? invoice.hosted_invoice_url ?? null : null;
     },
     verify: (body, sig) => stripe.webhooks.constructEvent(body, sig, cfg.webhookSecret),
   };
@@ -64,6 +83,7 @@ export function sandboxProvider(cfg: Config) {
       return { sessionId, url: `${cfg.publicOrigin}/sandbox/checkout?session=${sessionId}` };
     },
     async expireCheckout(id: string) { expired.add(id); },
+    async invoiceUrl(_sessionId: string): Promise<string | null> { return null; },
     isExpired: (id: string) => expired.has(id),
     async refund(r: RefundRequest) {
       const id = `re_sandbox_${r.paymentId}`;

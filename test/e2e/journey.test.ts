@@ -78,9 +78,9 @@ it('runs from bidding today to being shown tomorrow, in the browser', async () =
   await boss.goto(`${ORIGIN}/admin`);
   await boss.locator('[name=email]').fill('boss@mail.dev');
   await boss.locator('[name=password]').fill('a long password');
-  await boss.getByRole('button', { name: /First time here/ }).click();
+  await boss.getByText('First time here?').click();
   await boss.locator('[name=code]').fill('a-long-setup-code');
-  await boss.getByRole('button', { name: 'Make me the administrator' }).click();
+  await boss.getByRole('button', { name: 'Create the administrator login' }).click();
   await boss.getByRole('cell', { name: '€150' }).waitFor();
   await boss.getByText('Harbour Bakery, https://harbourbakery.com/').click();
   assert.ok(await boss.getByLabel('Restaurants and food').isChecked(), 'the category came from the website');
