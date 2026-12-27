@@ -2,6 +2,7 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
+import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import type { Config } from './config.ts';
@@ -341,6 +342,16 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   }
 
   // --- Pages ---
+  const escape = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const { legal } = cfg;
+  const lines = (t: string) => t.split(/\s*(?:\||\r?\n)\s*/).filter(Boolean).map(escape).join('<br>');
+  for (const name of ['impressum', 'privacy']) {
+    const html = (await readFile(new URL(`../pages/${name}.html`, import.meta.url), 'utf8')).replace(/\{\{(\w+)\}\}/g, (_, k: string) => ({
+      name: escape(legal.name || 'Test site: details follow before launch'), address: lines(legal.address), email: escape(legal.email),
+      phone: legal.phone ? `<br>Telefon: ${escape(legal.phone)}` : '', vatId: legal.vatId ? `<h2>Umsatzsteuer-ID</h2><p>${escape(legal.vatId)}</p>` : '',
+    })[k] ?? '');
+    app.get(`/${name}`, async (_req, reply) => reply.type('text/html; charset=utf-8').send(html));
+  }
   await app.register(fastifyStatic, { root: fileURLToPath(new URL('../public/', import.meta.url)), extensions: ['html'], cacheControl: true, maxAge: cfg.production ? '5m' : 0 });
   app.setNotFoundHandler((req, reply) => (req.url.startsWith('/api/')
     ? reply.code(404).send({ error: 'not_found', message: 'Not found.' }) : reply.code(404).type('text/plain').send('Page not found.')));

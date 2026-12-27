@@ -6,16 +6,17 @@ export type Config = ReturnType<typeof loadConfig>;
 export const MIN_INCREMENT_CENTS = 1000;
 export const OPENING_BID_CENTS = 1000;
 export const MAX_PAYMENT_CENTS = 99_999_900; // Stripe's ceiling for a single EUR charge
-export const TERMS_VERSION = '2026-12-draft-4';
+export const TERMS_VERSION = '2026-12-27';
 
 /** Reads and validates configuration. Throws instead of starting in an unsafe state. */
 export function loadConfig(env: Record<string, string | undefined>) {
-  const production = env.NODE_ENV === 'production';
   // "auto": simulated until a Stripe key is there, then whatever that key is. A live key still meets every lock below.
   const auto = !env.STRIPE_SECRET_KEY ? 'sandbox' : /^(sk|rk)_test_/.test(env.STRIPE_SECRET_KEY.trim()) ? 'stripe_test' : 'stripe_live';
   const wanted = env.PAYMENTS_MODE?.trim().toLowerCase() || 'sandbox';
   const mode = (wanted === 'auto' ? auto : wanted) as PaymentsMode;
   if (!['sandbox', 'stripe_test', 'stripe_live'].includes(mode)) throw new Error(`Unknown PAYMENTS_MODE "${mode}"`);
+  // Live payments always run with every production safeguard, whatever NODE_ENV says.
+  const production = env.NODE_ENV === 'production' || mode === 'stripe_live';
   const need = (k: string) => {
     const v = env[k];
     if (!v) throw new Error(`${k} is required`);
@@ -34,19 +35,16 @@ export function loadConfig(env: Record<string, string | undefined>) {
     if (!/^(sk|rk)_(test|live)_/.test(stripeKey)) {
       throw new Error(`STRIPE_SECRET_KEY is not a secret key${stripeKey.startsWith('pk_') ? ' (it is a publishable key, pk_...)' : ''}. Paste the one that starts with sk_test_.`);
     }
-    if (wanted === 'auto' && mode === 'stripe_live') {
-      throw new Error('STRIPE_SECRET_KEY is a live key (real money), which PAYMENTS_MODE=auto does not accept. Paste the one that starts with sk_test_ from a Stripe sandbox.');
-    }
-    // In test mode the site can register its own webhook at startup: see stripe-setup.ts.
-    webhookSecret = mode === 'stripe_live' ? need('STRIPE_WEBHOOK_SECRET') : env.STRIPE_WEBHOOK_SECRET?.trim() ?? '';
+    // Without one, the site registers its own webhook at startup: see stripe-setup.ts.
+    webhookSecret = env.STRIPE_WEBHOOK_SECRET?.trim() ?? '';
     const live = /^(sk|rk)_live_/.test(stripeKey);
     if (live !== (mode === 'stripe_live')) throw new Error(`STRIPE_SECRET_KEY does not match PAYMENTS_MODE=${mode}`);
   }
   if (mode === 'stripe_live') {
-    // Three separate human sign-offs. Each names a person, so there is someone to ask.
-    for (const k of ['LIVE_PAYMENTS_AUTHORIZED_BY', 'LIVE_SECURITY_REVIEWED_BY', 'LIVE_TERMS_REVIEWED_BY']) need(k);
-    if (/draft/i.test(TERMS_VERSION)) throw new Error('Advertising terms are still a draft: publish reviewed terms and update TERMS_VERSION');
-    if (!production) throw new Error('Live payments require NODE_ENV=production');
+    // A live key alone must never switch on real money. The owner signs off three things by name, and the
+    // legal notice needs its details.
+    const missing = ['LIVE_PAYMENTS_AUTHORIZED_BY', 'LIVE_SECURITY_REVIEWED_BY', 'LIVE_TERMS_REVIEWED_BY', 'LEGAL_NAME', 'LEGAL_ADDRESS', 'LEGAL_EMAIL'].filter((k) => !env[k]?.trim());
+    if (missing.length) throw new Error(`STRIPE_SECRET_KEY is a live key (real money). Before that can start, set: ${missing.join(', ')}. For testing, use the key that starts with sk_test_.`);
   }
 
   const adminSetupCode = env.ADMIN_SETUP_CODE || null;
@@ -75,6 +73,12 @@ export function loadConfig(env: Record<string, string | undefined>) {
      * Render sits behind Cloudflare, which sets this one itself and refuses requests that try to supply it.
      */
     clientIpHeader: (env.CLIENT_IP_HEADER ?? (env.RENDER ? 'cf-connecting-ip' : '')).toLowerCase(),
+    legal: {
+      name: env.LEGAL_NAME?.trim() ?? '', address: env.LEGAL_ADDRESS?.trim() ?? '', email: env.LEGAL_EMAIL?.trim() ?? '',
+      phone: env.LEGAL_PHONE?.trim() ?? '', vatId: env.LEGAL_VAT_ID?.trim() ?? '',
+    },
+    /** Set to "delete test data" once, to go live on the database that was used for testing. */
+    startFresh: env.START_FRESH?.trim().toLowerCase() === 'delete test data',
     /** Printed on every invoice, for example the small-business VAT note. */
     invoiceFooter: env.INVOICE_FOOTER?.trim() ?? '',
     smtpUrl: env.SMTP_URL,

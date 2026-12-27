@@ -4,11 +4,22 @@ import type { Config } from './config.ts';
 import type { Db } from './db.ts';
 import { tx } from './db.ts';
 
-/** Test bids look like real ones in the ranking, the totals and the archive, so live payments need their own database. */
-export async function refuseTestData(cfg: Config, db: Db) {
+/**
+ * Test bids look like real ones in the ranking, the totals and the archive, so live payments never start on top
+ * of them. With START_FRESH they are deleted, but never once a real payment exists. Administrators stay.
+ */
+export async function clearTestData(cfg: Config, db: Db) {
   if (cfg.paymentsMode !== 'stripe_live') return;
-  const { rows: [r] } = await db.query(`select count(*) as n from payments where provider <> 'stripe_live' and confirmed_at is not null`);
-  if (r.n > 0) throw new Error(`This database holds ${r.n} test payments. Point DATABASE_URL at a new, empty database before going live.`);
+  await tx(db, async (c) => {
+    await c.query('select 1 from auction_state for update');
+    const { rows: [r] } = await c.query(`select count(*) filter (where provider <> 'stripe_live') as test, count(*) filter (where provider = 'stripe_live') as live from payments`);
+    if (!r.test) return;
+    if (r.live) throw new Error('This database holds both test and real payments. Nothing was deleted; sort it out by hand.');
+    if (!cfg.startFresh) throw new Error(`This database holds ${r.test} test payments. Set START_FRESH to "delete test data" to remove all test bids, or use a new, empty database.`);
+    await c.query('truncate clicks, auction_events, auction_days, payments, campaigns, businesses, notifications, webhook_events, daily_visitors, daily_traffic');
+    await c.query('delete from advertisers where password_hash is null');
+    console.log(`Deleted the test data (${r.test} test payments).`);
+  });
 }
 
 const EVENTS = [
@@ -17,11 +28,11 @@ const EVENTS = [
 ] as const;
 
 /**
- * Test mode only: registers this site's webhook with Stripe, so the secret key is the only thing to paste.
+ * Registers this site's webhook with Stripe, so the secret key is the only thing to paste.
  * Runs once per key and address. Fails loudly on a bad key, which keeps the previous deployment running.
  */
-export async function ensureTestWebhook(cfg: Config, db: Db, options: Stripe.StripeConfig = {}) {
-  if (cfg.paymentsMode !== 'stripe_test' || cfg.webhookSecret) return;
+export async function ensureWebhook(cfg: Config, db: Db, options: Stripe.StripeConfig = {}) {
+  if (cfg.paymentsMode === 'sandbox' || cfg.webhookSecret) return;
   if (!cfg.publicOrigin.startsWith('https://')) throw new Error('Stripe can only reach an https address. Set STRIPE_WEBHOOK_SECRET yourself for local tests.');
   const url = `${cfg.publicOrigin}/webhooks/payments`;
   const keyHash = createHash('sha256').update(cfg.stripeKey).digest('hex');
@@ -32,7 +43,7 @@ export async function ensureTestWebhook(cfg: Config, db: Db, options: Stripe.Str
     const stripe = new Stripe(cfg.stripeKey, { maxNetworkRetries: 2, timeout: 10_000, ...options });
     let made;
     try {
-      made = await stripe.webhookEndpoints.create({ url, enabled_events: [...EVENTS], api_version: Stripe.API_VERSION as Stripe.WebhookEndpointCreateParams.ApiVersion, description: 'Throneday test site' });
+      made = await stripe.webhookEndpoints.create({ url, enabled_events: [...EVENTS], api_version: Stripe.API_VERSION as Stripe.WebhookEndpointCreateParams.ApiVersion, description: 'Throneday' });
     } catch (e) {
       throw new Error(`Stripe did not accept STRIPE_SECRET_KEY: ${(e as Error).message}`);
     }

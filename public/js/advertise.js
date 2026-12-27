@@ -66,7 +66,7 @@ function bidForm(b, bid) {
     } catch (e) { if (e.code !== 'offline') key = crypto.randomUUID(); throw e; } // same key after a lost answer: never two checkouts
   },
   field(topup ? 'Add to your bid (whole euros)' : 'Your bid (whole euros)', amount), now, btn,
-  h('p', { class: 'note small' }, 'By paying you accept the ', h('a', { href: '/terms', target: '_blank' }, 'advertising terms'), '. If someone outbids you, you keep a lower rank.'));
+  h('p', { class: 'note small' }, 'By paying you accept the ', h('a', { href: '/terms', target: '_blank' }, 'advertising terms'), '. For businesses only. If someone outbids you, you keep a lower rank.'));
   amount.addEventListener('input', update);
   f.updateNeed = update;
   f.className = 'bidform';

@@ -192,3 +192,5 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 2rem; justify-content:
   .lot .side { grid-column: 2; text-align: left; margin-top: .5rem; }
   .lot .about { white-space: normal; }
 }
+
+.legal { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; }

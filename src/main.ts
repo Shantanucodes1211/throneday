@@ -1,13 +1,13 @@
 import { loadConfig } from './config.ts';
 import { connect, migrate } from './db.ts';
-import { ensureTestWebhook, refuseTestData } from './stripe-setup.ts';
+import { clearTestData, ensureWebhook } from './stripe-setup.ts';
 import { buildApp } from './app.ts';
 
 const cfg = loadConfig(process.env);
 const setup = connect(cfg.databaseUrl);
-if (!cfg.production) await migrate(setup); // in production, run `npm run migrate` as a deploy step
-await refuseTestData(cfg, setup);
-await ensureTestWebhook(cfg, setup);
+await migrate(setup); // locked, so several instances starting together are fine
+await clearTestData(cfg, setup);
+await ensureWebhook(cfg, setup);
 await setup.end();
 const { app, live, worker } = await buildApp(cfg, { logger: true });
 await live.start();

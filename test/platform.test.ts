@@ -214,12 +214,22 @@ describe('first administrator', () => {
 });
 
 describe('launch safety', () => {
-  const live = { NODE_ENV: 'production', PAYMENTS_MODE: 'stripe_live', PUBLIC_ORIGIN: 'https://throneday.example', STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_WEBHOOK_SECRET: 'whsec_x' };
-  it('will not take live payments without sign-off and reviewed terms', () => {
-    assert.throws(() => loadConfig(live), /LIVE_PAYMENTS_AUTHORIZED_BY/);
-    assert.throws(() => loadConfig({ ...live, LIVE_PAYMENTS_AUTHORIZED_BY: 'a', LIVE_SECURITY_REVIEWED_BY: 'b', LIVE_TERMS_REVIEWED_BY: 'c' }), /still a draft/);
-    assert.throws(() => loadConfig({ ...live, PAYMENTS_MODE: 'stripe_test' }), /does not match/);
+  const live = { PAYMENTS_MODE: 'auto', PUBLIC_ORIGIN: 'https://throneday.example', STRIPE_SECRET_KEY: 'sk_live_x' };
+  const signed = { ...live, LIVE_PAYMENTS_AUTHORIZED_BY: 'a', LIVE_SECURITY_REVIEWED_BY: 'b', LIVE_TERMS_REVIEWED_BY: 'c', LEGAL_NAME: 'n', LEGAL_ADDRESS: 'a', LEGAL_EMAIL: 'e' };
+  it('will not take live payments until the owner signed off and the legal notice is filled in', () => {
+    assert.throws(() => loadConfig(live), /LIVE_PAYMENTS_AUTHORIZED_BY.*LEGAL_EMAIL/);
+    for (const k of Object.keys(signed).filter((k) => /^(LIVE|LEGAL)_/.test(k))) assert.throws(() => loadConfig({ ...signed, [k]: ' ' }), new RegExp(k));
+    const cfg = loadConfig(signed);
+    assert.deepEqual([cfg.paymentsMode, cfg.production, cfg.rateLimits], ['stripe_live', true, true]);
+    assert.throws(() => loadConfig({ ...signed, PUBLIC_ORIGIN: 'http://x.dev' }), /https/);
+    assert.throws(() => loadConfig({ ...signed, PAYMENTS_MODE: 'stripe_test' }), /does not match/);
     assert.throws(() => loadConfig({ NODE_ENV: 'production', PUBLIC_ORIGIN: 'https://throneday.example' }), /sandbox cannot run/);
+  });
+  it('fills the legal pages from the settings, safely', async () => {
+    await w.close(); w = await world({ env: { LEGAL_NAME: 'Ada <b>Test</b>', LEGAL_ADDRESS: 'Weg 1 | 12345 Ort', LEGAL_EMAIL: 'ada@x.dev' } });
+    const page = (await w.call('GET', '/impressum')).body;
+    assert.ok(page.includes('Weg 1<br>12345 Ort') && page.includes('mailto:ada@x.dev') && !page.includes('<b>Test') && !page.includes('{{'));
+    assert.ok(!(await w.call('GET', '/privacy')).body.includes('{{'));
   });
   it('labels sandbox figures as sandbox', async () => assert.equal((await w.call('GET', '/api/stats')).json.mode, 'sandbox'));
 });

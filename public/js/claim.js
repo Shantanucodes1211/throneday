@@ -52,7 +52,7 @@ export function claimForm(cfg) {
   } },
   h('div', { class: 'price' }, lead, h('span', { class: 'stepper' }, less, price, more)),
   h('div', { class: 'line' }, h('input', { name: 'url', inputmode: 'url', autocomplete: 'url', required: true, maxLength: 500, 'aria-label': 'Your company’s website', placeholder: 'Your company’s website' }), btn),
-  h('p', { class: 'agree small' }, 'By paying you accept the ', h('a', { href: '/terms', target: '_blank' }, 'advertising terms'), '. If someone outbids you, you keep a lower rank.'),
+  h('p', { class: 'agree small' }, 'By paying you accept the ', h('a', { href: '/terms', target: '_blank' }, 'advertising terms'), '. For businesses only. If someone outbids you, you keep a lower rank.'),
   out);
   return {
     el: f,
