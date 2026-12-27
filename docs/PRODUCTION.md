@@ -16,6 +16,16 @@ The server refuses to start with `PAYMENTS_MODE=stripe_live` until the first fou
 
 Ads publish themselves, so anyone who pays can put a link and its site's text on the front page. Look at `/admin` often and remove scams or unlawful content quickly. `REVIEW_ADS=first` brings approval back. Refunds cost you: Stripe may keep its fee on the original payment.
 
+## Switching to real payments
+
+After every blocker above is done:
+
+1. Create a new, paid PostgreSQL database. The server refuses to go live on one that holds test payments.
+2. In Stripe's live mode, create a secret key and a webhook to `https://<your site>/webhooks/payments` with the events listed above.
+3. Set in the hosting environment: `NODE_ENV=production`, `PAYMENTS_MODE=stripe_live`, `PUBLIC_ORIGIN`, `DATABASE_URL`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `INVOICE_FOOTER`, `LIVE_PAYMENTS_AUTHORIZED_BY`, `LIVE_SECURITY_REVIEWED_BY`, `LIVE_TERMS_REVIEWED_BY`, and a paid plan.
+4. Start with `npm run migrate && npm start`.
+5. Pay one real bid of EUR 10 yourself, check the ranking, the invoice and the payout, then tell others.
+
 ## Missing features
 
 - Companies have no email on file, so rank changes only show on their page. Stripe can email payment receipts if you switch that on. A company that loses both its browser and its private link needs help by hand.

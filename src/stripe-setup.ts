@@ -4,6 +4,13 @@ import type { Config } from './config.ts';
 import type { Db } from './db.ts';
 import { tx } from './db.ts';
 
+/** Test bids look like real ones in the ranking, the totals and the archive, so live payments need their own database. */
+export async function refuseTestData(cfg: Config, db: Db) {
+  if (cfg.paymentsMode !== 'stripe_live') return;
+  const { rows: [r] } = await db.query(`select count(*) as n from payments where provider <> 'stripe_live' and confirmed_at is not null`);
+  if (r.n > 0) throw new Error(`This database holds ${r.n} test payments. Point DATABASE_URL at a new, empty database before going live.`);
+}
+
 const EVENTS = [
   'checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'checkout.session.expired',
   'charge.refunded', 'refund.failed', 'charge.dispute.created', 'charge.dispute.closed',

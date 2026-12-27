@@ -5,7 +5,7 @@ import http from 'node:http';
 import Stripe from 'stripe';
 import { loadConfig } from '../src/config.ts';
 import { stripeProvider } from '../src/provider.ts';
-import { ensureTestWebhook } from '../src/stripe-setup.ts';
+import { ensureTestWebhook, refuseTestData } from '../src/stripe-setup.ts';
 import { connect, migrate } from '../src/db.ts';
 import { createDatabase, DB_URL } from './helpers.ts';
 
@@ -90,6 +90,15 @@ it('connects to Stripe test mode with nothing but a key, once', async () => {
     assert.equal([...f.keys()].filter((k) => k.startsWith('enabled_events')).length, 8);
     await ensureTestWebhook(auto('sk_test_other'), db, opts);
     assert.equal(s.seen.length, 2, 'another account gets its own');
+    const live = { ...auto(), paymentsMode: 'stripe_live' as const };
+    await refuseTestData(live, db);
+    await db.query(`with a as (insert into advertisers default values returning id),
+      b as (insert into businesses (advertiser_id, name, url, description) select id, 'Test', 'https://t.com/', 'Ten letters' from a returning id, advertiser_id),
+      c as (insert into campaigns (business_id, day, starts_at, ends_at) select id, '2027-01-01', now(), now() + interval '1 day' from b returning id)
+      insert into payments (advertiser_id, campaign_id, kind, amount_cents, target, fallback, terms_version, provider, idempotency_key, request_hash, confirmed_at)
+      select b.advertiser_id, c.id, 'initial', 1000, 'any', 'keep', 't', 'stripe_test', 'key-12345', 'h', now() from b, c`);
+    await assert.rejects(refuseTestData(live, db), /1 test payments.*empty database/);
+    await refuseTestData(auto('sk_test_abc'), db);
     assert.ok(!JSON.stringify((await db.query('select * from stripe_webhooks')).rows).includes('sk_test'), 'the key itself is not stored');
   } finally { await db.end(); s.close(); }
 });
