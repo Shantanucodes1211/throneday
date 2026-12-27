@@ -19,7 +19,7 @@ export function loadConfig(env: Record<string, string | undefined>) {
     return v;
   };
 
-  const publicOrigin = new URL(env.PUBLIC_ORIGIN ?? 'http://localhost:3000').origin;
+  const publicOrigin = new URL(env.PUBLIC_ORIGIN ?? env.RENDER_EXTERNAL_URL ?? 'http://localhost:3000').origin;
   if (production && !publicOrigin.startsWith('https://')) throw new Error('PUBLIC_ORIGIN must be https in production');
   if (production && mode === 'sandbox') throw new Error('The payment sandbox cannot run with NODE_ENV=production');
 
@@ -38,6 +38,9 @@ export function loadConfig(env: Record<string, string | undefined>) {
     if (!production) throw new Error('Live payments require NODE_ENV=production');
   }
 
+  const adminSetupCode = env.ADMIN_SETUP_CODE || null;
+  if (adminSetupCode && adminSetupCode.length < 16) throw new Error('ADMIN_SETUP_CODE must have at least 16 characters');
+
   const siteTimezone = env.SITE_TIMEZONE ?? 'Europe/Berlin';
   new Intl.DateTimeFormat('en', { timeZone: siteTimezone }); // throws on an unknown zone
 
@@ -48,6 +51,7 @@ export function loadConfig(env: Record<string, string | undefined>) {
     webhookSecret,
     publicOrigin,
     siteTimezone,
+    adminSetupCode,
     databaseUrl: env.DATABASE_URL ?? 'postgres://throneday:throneday@localhost:5432/throneday_dev',
     port: Number(env.PORT ?? 3000),
     host: env.HOST ?? '127.0.0.1',

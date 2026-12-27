@@ -165,6 +165,26 @@ describe('live stream', () => {
   });
 });
 
+describe('first administrator', () => {
+  it('needs the setup code, and works once', async () => {
+    await w.close(); w = await world({ env: { ADMIN_SETUP_CODE: 'a-long-setup-code' } });
+    const a = await w.account(), b = await w.account();
+    const claim = (cookie: string, code: string) => w.call('POST', '/api/admin/claim', cookie, { code });
+    assert.equal((await claim(a.cookie, 'a-long-setup-code')).status, 403, 'an administrator already exists');
+    await w.db.query('update advertisers set is_admin = false');
+    assert.equal((await claim('', 'a-long-setup-code')).status, 401);
+    assert.equal((await claim(a.cookie, 'wrong')).status, 403);
+    const both = await Promise.all([claim(a.cookie, 'a-long-setup-code'), claim(b.cookie, 'a-long-setup-code')]);
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 403]);
+  });
+  it('is switched off when no code is set', async () => {
+    const a = await w.account();
+    await w.db.query('update advertisers set is_admin = false');
+    assert.equal((await w.call('POST', '/api/admin/claim', a.cookie, { code: 'null' })).status, 403);
+    assert.throws(() => loadConfig({ ADMIN_SETUP_CODE: 'short' }), /16 characters/);
+  });
+});
+
 describe('launch safety', () => {
   const live = { NODE_ENV: 'production', PAYMENTS_MODE: 'stripe_live', PUBLIC_ORIGIN: 'https://throneday.example', STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_WEBHOOK_SECRET: 'whsec_x' };
   it('will not take live payments without sign-off and reviewed terms', () => {

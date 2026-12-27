@@ -1,5 +1,6 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from 'node:crypto';
 import type { Db } from './db.ts';
+import { tx } from './db.ts';
 import { UserError } from './errors.ts';
 
 const PARAMS: ScryptOptions = { N: 2 ** 16, r: 8, p: 1, maxmem: 128 * 1024 * 1024 };
@@ -16,6 +17,16 @@ async function verifyPassword(pw: string, stored: string) {
   return timingSafeEqual(await derive(pw, Buffer.from(salt!, 'base64')), Buffer.from(key!, 'base64'));
 }
 const decoy = hashPassword(randomBytes(16).toString('hex')); // an unknown email costs the same time as a wrong password
+
+/** Makes this user the first administrator. Works only with the deployment's own code, and only until there is one. */
+export async function claimAdmin(db: Db, advertiserId: string, code: string, expected: string | null) {
+  const ok = expected !== null && timingSafeEqual(sha(code), sha(expected));
+  const done = ok && (await tx(db, async (c) => {
+    await c.query('select pg_advisory_xact_lock(727002)');
+    return (await c.query('update advertisers set is_admin = true where id = $1 and not exists (select 1 from advertisers where is_admin)', [advertiserId])).rowCount;
+  }));
+  if (!done) throw new UserError(403, 'setup_refused', 'That code is not right, or this site already has an administrator.');
+}
 
 export const SESSION_DAYS = 14;
 export type User = { id: string; email: string; is_admin: boolean; email_verified_at: Date | null; notify_bidding: boolean; notify_service: boolean };

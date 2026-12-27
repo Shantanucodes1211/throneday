@@ -49,6 +49,8 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
     'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
     'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin', 'x-frame-options': 'DENY',
     'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+    // Simulated bids must not show up in search engines as if they were real.
+    ...(cfg.paymentsMode === 'stripe_live' ? {} : { 'x-robots-tag': 'noindex' }),
     ...(secure ? { 'strict-transport-security': 'max-age=31536000; includeSubDomains' } : {}),
   };
 
@@ -216,6 +218,10 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   });
 
   // --- Admin ---
+  app.post('/api/admin/claim', { ...limit(5, '10 minutes'), preHandler: requireUser, schema: body({ code: str(1, 200) }) }, async (req) => {
+    await auth.claimAdmin(db, req.user!.id, (req.body as { code: string }).code.trim(), cfg.adminSetupCode);
+    return { ok: true };
+  });
   app.get('/api/admin/overview', { preHandler: requireAdmin }, async () => ({
     pending: (await db.query(
       `select * from (select b.id, b.name, b.url, b.description, b.suggested_categories, b.classified_by, b.created_at, a.email,

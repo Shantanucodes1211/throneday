@@ -4,6 +4,18 @@ Companies bid today for their rank on tomorrow's sponsored front page. Highest t
 
 Payments run in a sandbox by default: no card, no real money. Live payments are locked. See [docs/PRODUCTION.md](docs/PRODUCTION.md).
 
+## Put a test version online
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/Shantanucodes1211/throneday)
+
+This creates the site and its database from `render.yaml`, on the free plan and with simulated payments. Afterwards:
+
+1. Open the site and create your account.
+2. In Render, open the `throneday` service, then Environment, and copy `ADMIN_SETUP_CODE`.
+3. Go to `/admin` on your site and enter it. It works once.
+
+The free database is deleted some time after 30 days unless you upgrade it, and free services cannot send email through SMTP.
+
 ## Run it
 
 ```bash

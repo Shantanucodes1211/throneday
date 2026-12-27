@@ -31,6 +31,16 @@ async function load() {
         const out = h('div');
         return h('tr', {}, h('td', {}, b.name), h('td', {}, b.url), h('td', {}, b.categories.map((c) => categories[c]).join(', ')), h('td', {}, h('button', { class: 'btn quiet', onclick: () => { if (confirm(`Suspend ${b.name}? It leaves today's ranking at once, without a refund. A bid for tomorrow is refunded.`)) decide(b.id, 'suspend', [], 'Suspended by an administrator.', out); } }, 'Suspend'), out));
       }))) : h('p', {}, 'None yet.')));
-  } catch (e) { main.replaceChildren(title, h('p', { class: 'msg bad' }, e.status === 401 || e.status === 404 ? 'Log in with an administrator account to review advertisements.' : e.message)); }
+  } catch (e) {
+    if (e.status === 401) return main.replaceChildren(title, h('p', { class: 'msg' }, h('a', { href: '/advertise' }, 'Log in or create an account'), ' first, then come back to this page.'));
+    if (e.status !== 404) return main.replaceChildren(title, h('p', { class: 'msg bad' }, e.message));
+    const out = h('div');
+    const f = h('form', { class: 'panel narrow', onsubmit: async (ev) => {
+      ev.preventDefault();
+      try { await api('/api/admin/claim', { code: f.code.value }); await load(); } catch (err) { out.replaceChildren(h('p', { class: 'msg bad', role: 'alert' }, err.message)); }
+    } }, h('h2', {}, 'Set up the administrator'), h('p', {}, 'This account isn’t an administrator. If you just installed the site, enter its setup code. It works once.'),
+    h('div', { class: 'field' }, h('label', {}, 'Setup code', h('input', { name: 'code', type: 'password', autocomplete: 'off', required: true }))), h('button', { class: 'btn' }, 'Make me the administrator'), out);
+    main.replaceChildren(title, f);
+  }
 }
 await load();
