@@ -165,12 +165,12 @@ describe('live stream', () => {
 });
 
 describe('launch safety', () => {
-  const live = { NODE_ENV: 'production', PAYMENTS_MODE: 'stripe_live', PUBLIC_ORIGIN: 'https://outbid.lol', STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_WEBHOOK_SECRET: 'whsec_x' };
+  const live = { NODE_ENV: 'production', PAYMENTS_MODE: 'stripe_live', PUBLIC_ORIGIN: 'https://throneday.example', STRIPE_SECRET_KEY: 'sk_live_x', STRIPE_WEBHOOK_SECRET: 'whsec_x' };
   it('will not take live payments without sign-off and reviewed terms', () => {
     assert.throws(() => loadConfig(live), /LIVE_PAYMENTS_AUTHORIZED_BY/);
     assert.throws(() => loadConfig({ ...live, LIVE_PAYMENTS_AUTHORIZED_BY: 'a', LIVE_SECURITY_REVIEWED_BY: 'b', LIVE_TERMS_REVIEWED_BY: 'c' }), /still a draft/);
     assert.throws(() => loadConfig({ ...live, PAYMENTS_MODE: 'stripe_test' }), /does not match/);
-    assert.throws(() => loadConfig({ NODE_ENV: 'production', PUBLIC_ORIGIN: 'https://outbid.lol' }), /sandbox cannot run/);
+    assert.throws(() => loadConfig({ NODE_ENV: 'production', PUBLIC_ORIGIN: 'https://throneday.example' }), /sandbox cannot run/);
   });
   it('labels sandbox figures as sandbox', async () => assert.equal((await w.call('GET', '/api/stats')).json.mode, 'sandbox'));
 });

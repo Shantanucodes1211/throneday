@@ -44,7 +44,7 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
   });
   const secure = cfg.publicOrigin.startsWith('https://');
-  const cookieName = secure ? '__Host-outbid' : 'outbid';
+  const cookieName = secure ? '__Host-throneday' : 'throneday';
   const securityHeaders: Record<string, string> = {
     'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
     'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin', 'x-frame-options': 'DENY',
@@ -68,7 +68,7 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
     reply.headers(securityHeaders);
     if (req.url.startsWith('/api/')) reply.header('cache-control', 'no-store');
     if (!['GET', 'HEAD'].includes(req.method) && req.url !== '/webhooks/payments' && req.headers.origin !== cfg.publicOrigin) {
-      throw new UserError(403, 'wrong_origin', 'This request did not come from the OUTBID site.');
+      throw new UserError(403, 'wrong_origin', 'This request did not come from the Throneday site.');
     }
     if (/^\/(api|go|sandbox)\//.test(req.url)) req.user = await auth.sessionUser(db, req.cookies[cookieName]);
   });
@@ -125,7 +125,7 @@ export async function buildApp(cfg: Config, override: { ai?: Classifier | null; 
   const credentials = body({ email: { type: 'string', maxLength: 254, pattern: '^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$' }, password: str(10, 200) });
   const sendVerification = async (id: string, email: string) => {
     const link = `${cfg.publicOrigin}/api/verify-email?token=${await auth.createEmailToken(db, id)}`;
-    await mailer.send(email, 'Confirm your email for OUTBID', `Open this link within 24 hours to receive campaign emails:\n${link}\n\nIf you did not create an OUTBID account, ignore this message.`);
+    await mailer.send(email, 'Confirm your email for Throneday', `Open this link within 24 hours to receive campaign emails:\n${link}\n\nIf you did not create an Throneday account, ignore this message.`);
   };
   app.post('/api/register', { ...limit(10), schema: credentials }, async (req, reply) => {
     const { email, password } = req.body as { email: string; password: string };

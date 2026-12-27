@@ -1,4 +1,4 @@
-# OUTBID
+# Throneday
 
 A 24-hour sponsored bidding marketplace. Node 22 and TypeScript (no build step), PostgreSQL 16, Stripe Checkout, plain HTML, CSS and JavaScript.
 
@@ -10,7 +10,7 @@ Payments run in a sandbox by default: no card, no real money. Live payments are 
 npm install
 ```
 ```bash
-createuser outbid --pwprompt --createdb && createdb -O outbid outbid_dev
+createuser throneday --pwprompt --createdb && createdb -O throneday throneday_dev
 ```
 ```bash
 npm start
@@ -36,7 +36,7 @@ npm test
 npm run test:e2e
 ```
 
-Tests need PostgreSQL and a role that may create databases (`TEST_DATABASE_SERVER`, default `postgres://outbid:outbid@localhost:5432`). They only ever wipe databases named `outbid_*_test`. The browser test needs Playwright with Chromium.
+Tests need PostgreSQL and a role that may create databases (`TEST_DATABASE_SERVER`, default `postgres://throneday:throneday@localhost:5432`). They only ever wipe databases named `throneday_*_test`. The browser test needs Playwright with Chromium.
 
 ## The rules, and where they live
 

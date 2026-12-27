@@ -1,4 +1,4 @@
--- OUTBID schema. Money is integer euro cents. Every timestamp is timestamptz (stored as UTC).
+-- Throneday schema. Money is integer euro cents. Every timestamp is timestamptz (stored as UTC).
 
 create table advertisers (
   id uuid primary key default gen_random_uuid(),

@@ -73,7 +73,7 @@ export async function createBid(db: Db, provider: PaymentProvider, advertiserId:
   // retry, because the provider deduplicates on the payment id.
   const session = await provider.createCheckout({
     paymentId: payment.id, amountCents: payment.amount_cents,
-    description: payment.kind === 'initial' ? 'OUTBID 24-hour sponsored campaign' : 'OUTBID additional bid (does not extend the campaign)',
+    description: payment.kind === 'initial' ? 'Throneday 24-hour sponsored campaign' : 'Throneday additional bid (does not extend the campaign)',
   });
   await db.query('update payments set checkout_session_id = $2, checkout_url = $3 where id = $1', [payment.id, session.sessionId, session.url]);
   return { paymentId: payment.id as string, checkoutUrl: session.url };

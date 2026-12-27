@@ -46,7 +46,7 @@ export async function fetchPageText(url: string, resolve = lookup, hops = 3): Pr
   const res = await new Promise<http.IncomingMessage>((ok, fail) => {
     const req = mod.get(u, {
       signal: AbortSignal.timeout(8000),
-      headers: { 'user-agent': 'OutbidSiteReview/1.0', accept: 'text/html' },
+      headers: { 'user-agent': 'ThronedaySiteReview/1.0', accept: 'text/html' },
       lookup: (_h: string, o: any, cb: any) => (o.all ? cb(null, [pinned]) : cb(null, pinned.address, pinned.family)),
     } as https.RequestOptions, ok);
     req.on('error', fail);

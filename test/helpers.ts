@@ -9,11 +9,11 @@ export const HOUR = 3_600_000;
 export const DAY = 24 * HOUR;
 // Each test file gets its own database, so files can run in parallel.
 const file = basename(process.argv[1] ?? 'x').split('.')[0]!.replace(/\W/g, '');
-const SERVER = process.env.TEST_DATABASE_SERVER ?? 'postgres://outbid:outbid@localhost:5432';
-export const DB_URL = `${SERVER}/outbid_${file}_test`;
+const SERVER = process.env.TEST_DATABASE_SERVER ?? 'postgres://throneday:throneday@localhost:5432';
+export const DB_URL = `${SERVER}/throneday_${file}_test`;
 export async function createDatabase() {
   const c = connect(`${SERVER}/postgres`);
-  try { await c.query(`create database outbid_${file}_test`); } catch (e: any) { if (e.code !== '42P04') throw e; } finally { await c.end(); }
+  try { await c.query(`create database throneday_${file}_test`); } catch (e: any) { if (e.code !== '42P04') throw e; } finally { await c.end(); }
 }
 export const ORIGIN = 'http://localhost:3000';
 export const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/140 Safari/537.36';

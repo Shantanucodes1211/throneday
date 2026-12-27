@@ -8,5 +8,5 @@ if (!cfg.production) await migrate(db); // in production, run `npm run migrate` 
 await live.start();
 worker.start();
 await app.listen({ port: cfg.port, host: cfg.host });
-console.log(`OUTBID on ${cfg.publicOrigin} (payments: ${cfg.paymentsMode})`);
+console.log(`Throneday on ${cfg.publicOrigin} (payments: ${cfg.paymentsMode})`);
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => { app.close().then(() => process.exit(0), () => process.exit(1)); });

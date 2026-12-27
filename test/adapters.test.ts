@@ -20,7 +20,7 @@ async function standIn(answer: (path: string) => object) {
 it('opens Stripe checkouts and refunds with the right money, metadata and idempotency keys', async () => {
   const s = await standIn((p) => (p.includes('checkout') ? { id: 'cs_1', url: 'https://checkout.stripe.com/x' } : { id: 're_1' }));
   try {
-    const cfg = loadConfig({ PAYMENTS_MODE: 'stripe_test', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_x', PUBLIC_ORIGIN: 'https://outbid.lol' });
+    const cfg = loadConfig({ PAYMENTS_MODE: 'stripe_test', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_x', PUBLIC_ORIGIN: 'https://throneday.example' });
     const p = stripeProvider(cfg, { host: '127.0.0.1', port: s.port, protocol: 'http' });
     assert.deepEqual(await p.createCheckout({ paymentId: 'pay-1', amountCents: 6000, description: 'Bid' }), { sessionId: 'cs_1', url: 'https://checkout.stripe.com/x' });
     const f = new URLSearchParams(s.seen[0]!.body);
