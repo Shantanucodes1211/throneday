@@ -30,6 +30,13 @@ export function loadConfig(env: Record<string, string | undefined>) {
   let webhookSecret = `whsec_${randomBytes(24).toString('hex')}`;
   if (mode !== 'sandbox') {
     stripeKey = need('STRIPE_SECRET_KEY').trim();
+    // Say what is wrong without ever printing the key.
+    if (!/^(sk|rk)_(test|live)_/.test(stripeKey)) {
+      throw new Error(`STRIPE_SECRET_KEY is not a secret key${stripeKey.startsWith('pk_') ? ' (it is a publishable key, pk_...)' : ''}. Paste the one that starts with sk_test_.`);
+    }
+    if (wanted === 'auto' && mode === 'stripe_live') {
+      throw new Error('STRIPE_SECRET_KEY is a live key (real money), which PAYMENTS_MODE=auto does not accept. Paste the one that starts with sk_test_ from a Stripe sandbox.');
+    }
     // In test mode the site can register its own webhook at startup: see stripe-setup.ts.
     webhookSecret = mode === 'stripe_live' ? need('STRIPE_WEBHOOK_SECRET') : env.STRIPE_WEBHOOK_SECRET?.trim() ?? '';
     const live = /^(sk|rk)_live_/.test(stripeKey);
